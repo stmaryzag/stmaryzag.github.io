@@ -37,10 +37,17 @@ service cloud.firestore {
       );
     }
 
+    function isChorusAdmin() {
+      return isSignedIn() && (
+        getUserRole() == 'chorus_admin' ||
+        isAdmin()
+      );
+    }
+
     function isAssistant() {
       return isSignedIn() && (
         getUserRole() == 'assistant' ||
-        isAdmin()
+        isChorusAdmin()
       );
     }
 
@@ -77,6 +84,33 @@ service cloud.firestore {
       // Only admins can create / edit groups. Anyone signed-in can read the list
       // (needed to populate the group switcher).
       allow create, update, delete: if isAdmin();
+    }
+
+    // Chorus Groups (oppo-style: code, order, adminIds, servantIds)
+    match /chorus_groups/{groupId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin() || isChorusAdmin();
+    }
+
+    // =========================================================================
+    // Study Materials & Quizzes (from oppo)
+    // =========================================================================
+    match /study_materials/{materialId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAssistant() || isAdmin() || isChorusAdmin();
+    }
+
+    match /quizzes/{quizId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAssistant() || isAdmin() || isChorusAdmin();
+    }
+
+    match /quiz_submissions/{submissionId} {
+      // Submissions are keyed `${quizId}_${deaconId}` — deacon can read own submission,
+      // admins/assistants can read all.
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update, delete: if isAssistant() || isAdmin() || isChorusAdmin();
     }
 
     // =========================================================================

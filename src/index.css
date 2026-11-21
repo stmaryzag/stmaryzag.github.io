@@ -1,1 +1,461 @@
 @import "tailwindcss";
+
+/* ==========================================================================
+   DEACONS PWA — Design System v2.0 (100/10 UI/UX Grade)
+   A unified, gamified, premium visual language.
+   ========================================================================== */
+
+:root {
+  /* ---------- Color Palette (Light Theme) ---------- */
+  --color-bg: #0B1120;                /* Deep cosmic navy */
+  --color-bg-soft: #131B36;           /* Slightly lifted */
+  --color-surface: #1A2348;           /* Cards, modals */
+  --color-surface-2: #232D5C;         /* Inputs, hovers */
+  --color-border: #2E3A6E;            /* Subtle borders */
+  --color-text: #F8FAFC;              /* Primary text */
+  --color-text-muted: #94A3B8;        /* Secondary text */
+  --color-text-subtle: #64748B;       /* Tertiary text */
+
+  /* ---------- Accent: Coptic Gold ---------- */
+  --color-gold: #F5C242;
+  --color-gold-soft: #FFE399;
+  --color-gold-deep: #C99526;
+
+  /* ---------- Accent: Royal Purple (Church) ---------- */
+  --color-purple: #8B5CF6;
+  --color-purple-soft: #C4B5FD;
+  --color-purple-deep: #6D28D9;
+
+  /* ---------- Accent: Emerald (Growth/Success) ---------- */
+  --color-emerald: #10B981;
+  --color-emerald-soft: #6EE7B7;
+  --color-emerald-deep: #047857;
+
+  /* ---------- Accent: Rose (Love/Action) ---------- */
+  --color-rose: #F43F5E;
+  --color-rose-soft: #FDA4AF;
+  --color-rose-deep: #BE123C;
+
+  /* ---------- Accent: Sky (Information) ---------- */
+  --color-sky: #0EA5E9;
+  --color-sky-soft: #7DD3FC;
+  --color-sky-deep: #0369A1;
+
+  /* ---------- Gradients ---------- */
+  --gradient-cosmic: linear-gradient(135deg, #0B1120 0%, #1A2348 50%, #2E1A5C 100%);
+  --gradient-gold: linear-gradient(135deg, #FFE399 0%, #F5C242 50%, #C99526 100%);
+  --gradient-purple: linear-gradient(135deg, #C4B5FD 0%, #8B5CF6 50%, #6D28D9 100%);
+  --gradient-emerald: linear-gradient(135deg, #6EE7B7 0%, #10B981 50%, #047857 100%);
+  --gradient-rose: linear-gradient(135deg, #FDA4AF 0%, #F43F5E 50%, #BE123C 100%);
+  --gradient-sky: linear-gradient(135deg, #7DD3FC 0%, #0EA5E9 50%, #0369A1 100%);
+  --gradient-mesh: radial-gradient(at 20% 20%, rgba(139, 92, 246, 0.35) 0%, transparent 50%),
+                    radial-gradient(at 80% 30%, rgba(245, 194, 66, 0.25) 0%, transparent 50%),
+                    radial-gradient(at 50% 80%, rgba(16, 185, 129, 0.25) 0%, transparent 50%),
+                    linear-gradient(135deg, #0B1120 0%, #1A2348 100%);
+
+  /* ---------- Shadows ---------- */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2);
+  --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.2);
+  --shadow-glow-gold: 0 0 20px rgba(245, 194, 66, 0.4), 0 0 40px rgba(245, 194, 66, 0.2);
+  --shadow-glow-purple: 0 0 20px rgba(139, 92, 246, 0.4), 0 0 40px rgba(139, 92, 246, 0.2);
+  --shadow-glow-emerald: 0 0 20px rgba(16, 185, 129, 0.4), 0 0 40px rgba(16, 185, 129, 0.2);
+
+  /* ---------- Spacing & Radius ---------- */
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+  --radius-2xl: 2rem;
+  --radius-full: 9999px;
+
+  /* ---------- Typography ---------- */
+  --font-arabic: "Tajawal", "Cairo", "Noto Sans Arabic", system-ui, sans-serif;
+  --font-display: "Tajawal", "Cairo", system-ui, sans-serif;
+}
+
+/* ---------- Apply global font + base ---------- */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-arabic);
+  background: var(--gradient-mesh);
+  background-attachment: fixed;
+  color: var(--color-text);
+  margin: 0;
+  direction: rtl;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Custom Scrollbar (premium look) */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(11, 17, 32, 0.3);
+  border-radius: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #8B5CF6, #6D28D9);
+  border-radius: 10px;
+  border: 2px solid rgba(11, 17, 32, 0.5);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #A78BFA, #7C3AED);
+}
+
+/* Selection */
+::selection {
+  background: var(--color-gold);
+  color: var(--color-bg);
+}
+
+/* ==========================================================================
+   PREMIUM UTILITY CLASSES (Tailwind-compatible)
+   ========================================================================== */
+
+/* Glass morphism card */
+.glass {
+  background: rgba(26, 35, 72, 0.55);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: var(--shadow-lg);
+}
+.glass-soft {
+  background: rgba(26, 35, 72, 0.35);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* Gradient text */
+.text-gradient-gold {
+  background: var(--gradient-gold);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.text-gradient-purple {
+  background: var(--gradient-purple);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.text-gradient-emerald {
+  background: var(--gradient-emerald);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Premium card */
+.card-premium {
+  background: linear-gradient(145deg, rgba(26, 35, 72, 0.9), rgba(35, 45, 92, 0.7));
+  border: 1px solid rgba(139, 92, 246, 0.15);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
+}
+.card-premium::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(245, 194, 66, 0.6), transparent);
+}
+.card-premium:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg), var(--shadow-glow-purple), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Glow button */
+.btn-glow {
+  position: relative;
+  background: var(--gradient-purple);
+  color: white;
+  font-weight: 700;
+  border-radius: var(--radius-md);
+  padding: 0.625rem 1.5rem;
+  transition: all 0.25s ease;
+  box-shadow: 0 4px 14px rgba(139, 92, 246, 0.35);
+  overflow: hidden;
+}
+.btn-glow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgba(255, 255, 255, 0.3) 50%, transparent 70%);
+  transform: translateX(-100%);
+  transition: transform 0.6s ease;
+}
+.btn-glow:hover::before { transform: translateX(100%); }
+.btn-glow:hover {
+  transform: translateY(-1px) scale(1.02);
+  box-shadow: 0 8px 24px rgba(139, 92, 246, 0.5);
+}
+.btn-glow:active { transform: translateY(0) scale(0.98); }
+.btn-glow:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+.btn-gold {
+  background: var(--gradient-gold);
+  color: #1a1a1a;
+  box-shadow: 0 4px 14px rgba(245, 194, 66, 0.35);
+}
+.btn-gold:hover { box-shadow: 0 8px 24px rgba(245, 194, 66, 0.5); }
+
+.btn-emerald {
+  background: var(--gradient-emerald);
+  color: white;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+}
+.btn-emerald:hover { box-shadow: 0 8px 24px rgba(16, 185, 129, 0.5); }
+
+/* Premium input */
+.input-premium {
+  background: rgba(35, 45, 92, 0.6);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  padding: 0.75rem 1rem;
+  font-size: 0.875rem;
+  transition: all 0.25s ease;
+  width: 100%;
+}
+.input-premium:focus {
+  outline: none;
+  border-color: rgba(139, 92, 246, 0.6);
+  background: rgba(35, 45, 92, 0.85);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15), 0 0 20px rgba(139, 92, 246, 0.2);
+}
+.input-premium::placeholder { color: var(--color-text-subtle); }
+
+/* Badge / pill */
+.badge-glow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-full);
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: rgba(139, 92, 246, 0.15);
+  color: var(--color-purple-soft);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+}
+.badge-gold {
+  background: rgba(245, 194, 66, 0.15);
+  color: var(--color-gold-soft);
+  border-color: rgba(245, 194, 66, 0.3);
+}
+.badge-emerald {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--color-emerald-soft);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.badge-rose {
+  background: rgba(244, 63, 94, 0.15);
+  color: var(--color-rose-soft);
+  border-color: rgba(244, 63, 94, 0.3);
+}
+.badge-sky {
+  background: rgba(14, 165, 233, 0.15);
+  color: var(--color-sky-soft);
+  border-color: rgba(14, 165, 233, 0.3);
+}
+
+/* Progress bar (gamified) */
+.progress-track {
+  height: 10px;
+  background: rgba(35, 45, 92, 0.6);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  position: relative;
+  border: 1px solid rgba(139, 92, 246, 0.1);
+}
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--gradient-emerald);
+  transition: width 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+  position: relative;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+}
+.progress-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+  animation: shimmer 2s infinite;
+}
+.progress-fill-gold { background: var(--gradient-gold); box-shadow: 0 0 10px rgba(245, 194, 66, 0.5); }
+.progress-fill-purple { background: var(--gradient-purple); box-shadow: 0 0 10px rgba(139, 92, 246, 0.5); }
+.progress-fill-rose { background: var(--gradient-rose); box-shadow: 0 0 10px rgba(244, 63, 94, 0.5); }
+
+/* ==========================================================================
+   ANIMATIONS
+   ========================================================================== */
+@keyframes shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-12px); }
+}
+.animate-float { animation: float 6s ease-in-out infinite; }
+
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 20px rgba(245, 194, 66, 0.4), 0 0 40px rgba(245, 194, 66, 0.2); }
+  50% { box-shadow: 0 0 30px rgba(245, 194, 66, 0.6), 0 0 60px rgba(245, 194, 66, 0.3); }
+}
+.animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
+
+@keyframes gradient-shift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+.animate-gradient {
+  background-size: 200% 200%;
+  animation: gradient-shift 8s ease infinite;
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in-up {
+  animation: fadeInUp 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-fade-in { animation: fadeIn 0.4s ease-out both; }
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-scale-in { animation: scaleIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(40px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.animate-slide-in-right { animation: slideInRight 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+
+@keyframes bounce-soft {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+.animate-bounce-soft { animation: bounce-soft 2s ease-in-out infinite; }
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.animate-spin-slow { animation: spin-slow 8s linear infinite; }
+
+@keyframes confetti-fall {
+  0% { transform: translateY(-100vh) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(100vh) rotate(720deg); opacity: 0; }
+}
+
+@keyframes count-up {
+  from { opacity: 0; transform: scale(0.5); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-count-up { animation: count-up 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+
+@keyframes ring-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(245, 194, 66, 0.7); }
+  70% { box-shadow: 0 0 0 12px rgba(245, 194, 66, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(245, 194, 66, 0); }
+}
+.animate-ring-pulse { animation: ring-pulse 2s infinite; }
+
+/* ==========================================================================
+   LAYOUT HELPERS
+   ========================================================================== */
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Sticky header */
+.sticky-blur {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: rgba(11, 17, 32, 0.7);
+}
+
+/* Confetti container (gamification) */
+.confetti-piece {
+  position: fixed;
+  width: 10px;
+  height: 10px;
+  top: -10px;
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 9999;
+  animation: confetti-fall linear forwards;
+}
+
+/* Stagger helpers */
+.stagger-1 { animation-delay: 0.05s; }
+.stagger-2 { animation-delay: 0.1s; }
+.stagger-3 { animation-delay: 0.15s; }
+.stagger-4 { animation-delay: 0.2s; }
+.stagger-5 { animation-delay: 0.25s; }
+.stagger-6 { animation-delay: 0.3s; }
+
+/* Print friendly */
+@media print {
+  body { background: white; color: black; }
+  .no-print { display: none !important; }
+  .card-premium { box-shadow: none; border: 1px solid #ccc; background: white; }
+}
+
+/* RTL fixes for inputs */
+input, textarea, select {
+  direction: rtl;
+}
+input[dir="ltr"], textarea[dir="ltr"], select[dir="ltr"] {
+  direction: ltr;
+  text-align: left;
+}
+
+/* Focus visible for accessibility */
+*:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

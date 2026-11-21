@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { DEFAULT_GROUP_ID, Group, UserData } from '../types';
+import { initDefaultChoruses } from './chorusHelper';
 
 const STORAGE_KEY = 'deacons.activeGroupId';
 
@@ -97,15 +98,22 @@ export const subscribeToGroupCollection = <T = any>(
 
 /**
  * Returns the active Group document (with name, color, settings…).
- * Falls back to a synthetic "main" group object if the doc is missing
- * (e.g. on first run before bootstrap).
+ * Tries the active id against both `groups` and `chorus_groups` collections
+ * (we support both — oppo uses `chorus_groups`, our foundation uses `groups`).
+ * Falls back to a synthetic "main" group object if neither is found.
  */
 export const fetchActiveGroup = async (): Promise<Group> => {
   const gid = getActiveGroupId();
   try {
-    const snap = await getDoc(doc(db, 'groups', gid));
-    if (snap.exists()) {
-      return { id: snap.id, ...(snap.data() as Omit<Group, 'id'>) };
+    // Try `chorus_groups` first (oppo-style).
+    const chorusSnap = await getDoc(doc(db, 'chorus_groups', gid));
+    if (chorusSnap.exists()) {
+      return { id: chorusSnap.id, ...(chorusSnap.data() as Omit<Group, 'id'>) };
+    }
+    // Then `groups` (foundation-style).
+    const groupSnap = await getDoc(doc(db, 'groups', gid));
+    if (groupSnap.exists()) {
+      return { id: groupSnap.id, ...(groupSnap.data() as Omit<Group, 'id'>) };
     }
   } catch (e) {
     console.warn('fetchActiveGroup: lookup failed', e);
@@ -119,12 +127,18 @@ export const fetchActiveGroup = async (): Promise<Group> => {
 };
 
 /**
- * Auto-create the default "main" group on first run. Idempotent — safe
- * to call from any client. Also backfills `groupId` for legacy user docs
- * that pre-date multi-group support.
+ * Auto-create the default "main" group on first run. Also bootstraps the
+ * default choruses (chorus_9 … chorus_14) so the user can pick from a
+ * pre-seeded list. Idempotent — safe to call from any client.
+ * Also backfills `groupId` for legacy user docs.
  */
 export const ensureDefaultGroupExists = async (adminId: string): Promise<void> => {
   try {
+    // Bootstrap default chorus_groups (chorus_9 .. chorus_14) if missing.
+    await initDefaultChoruses();
+
+    // Also create the legacy "main" group for backwards-compat (it serves
+    // as a sandbox for users that have no chorus assigned yet).
     const ref = doc(db, 'groups', DEFAULT_GROUP_ID);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
@@ -146,7 +160,6 @@ export const ensureDefaultGroupExists = async (adminId: string): Promise<void> =
     }
 
     // Backfill groupId on legacy users that belong to no group.
-    // We only touch docs that have no groupId field — never overwrite.
     const usersSnap = await getDocs(collection(db, 'users'));
     const batch: Promise<void>[] = [];
     usersSnap.forEach((d) => {
@@ -190,13 +203,13 @@ export const backfillGroupOnCollection = async (
 
 /**
  * Decide which group id applies to a user.
- *  - admins/assistants use the active group from the switcher (they can
- *    manage multiple groups, but only one at a time).
+ *  - admins / assistants / chorus_admins use the active group from the
+ *    switcher (they can manage multiple groups, but only one at a time).
  *  - deacons/parents always use their own assigned groupId.
  */
 export const resolveEffectiveGroupId = (user: UserData | null): string => {
   if (!user) return DEFAULT_GROUP_ID;
-  if (user.role === 'admin' || user.role === 'assistant') {
+  if (user.role === 'admin' || user.role === 'assistant' || user.role === 'chorus_admin') {
     return getActiveGroupId();
   }
   return user.groupId || DEFAULT_GROUP_ID;
