@@ -1,6 +1,7 @@
 import { useEffect, lazy, Suspense } from 'react';
 import { HashRouter as Router, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
+import { GroupProvider } from './contexts/GroupContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminRoute } from './components/AdminRoute';
 import { AppLayout } from './components/layout/AppLayout';
@@ -20,6 +21,8 @@ import { ManageAfetqad } from './pages/admin/ManageAfetqad';
 import { ManageNotifications } from './pages/admin/ManageNotifications';
 import { ManageSubscriptions } from './pages/admin/ManageSubscriptions';
 import { ManageLevels } from './pages/admin/ManageLevels';
+import { ManageGroups } from './pages/admin/ManageGroups';
+import { ManageGroupCompetitions } from './pages/admin/ManageGroupCompetitions';
 import { FastAttendance } from './pages/admin/FastAttendance';
 import { Profile } from './pages/Profile';
 import { initOneSignal } from './utils/onesignal';
@@ -34,7 +37,8 @@ export default function App() {
   return (
     <Router>
       <AuthProvider>
-        <Routes>
+        <GroupProvider>
+          <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<ProtectedRoute />}>
             <Route path="/setup" element={<FirstLoginSetup />} />
@@ -62,10 +66,13 @@ export default function App() {
                   </Suspense>
                 } />
                 <Route path="/admin/levels" element={<ManageLevels />} />
+                <Route path="/admin/groups" element={<ManageGroups />} />
+                <Route path="/admin/competitions" element={<ManageGroupCompetitions />} />
               </Route>
             </Route>
           </Route>
         </Routes>
+        </GroupProvider>
       </AuthProvider>
     </Router>
   );

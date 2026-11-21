@@ -1,18 +1,32 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, query, where, onSnapshot, doc, getDoc, addDoc, updateDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, doc, getDoc, addDoc, updateDoc, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { resolveEffectiveGroupId } from '../../lib/groups';
 import { 
   Star, History, PlusCircle, Trophy, User, X, Loader2, Phone, 
   CheckCircle, CreditCard, Cake, Sparkles, Flame, Shield, Award, 
   ChevronRight, Calendar, ArrowUpRight, CheckCircle2, AlertCircle, HeartHandshake,
-  Clock
+  Clock, Users, TrendingUp, BarChart3
 } from 'lucide-react';
 import clsx from 'clsx';
-import { SubscriptionRecord, UserLevel } from '../../types';
+import { SubscriptionRecord, UserLevel, GroupCompetition, GroupCompetitionParticipant } from '../../types';
 import { calculateDeaconLevel, DEFAULT_LEVELS } from '../../utils/levels';
 import { subscribeSystemSettings } from '../../utils/systemSettings';
 import { getLiturgicalWeekKey, getLiturgicalWeekRange } from '../../utils/afetqadHelper';
+
+interface CompetitionInfo {
+  id: string;
+  name: string;
+  description?: string;
+  startDate?: string;
+  endDate?: string;
+  scoringMode?: 'sum' | 'average_per_deacon';
+  score: number;
+  rank: number | null;
+  totalGroups: number;
+  isParticipating: boolean;
+}
 
 const MONTH_NAMES_AR = [
   'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
@@ -29,6 +43,10 @@ export const DeaconDashboard = () => {
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
   const [levelsList, setLevelsList] = useState<UserLevel[]>(DEFAULT_LEVELS);
   const [allDeaconMonthScores, setAllDeaconMonthScores] = useState<{ id: string; points: number }[]>([]);
+  const [competitions, setCompetitions] = useState<CompetitionInfo[]>([]);
+
+  // Deacons are always locked to their own group — they cannot switch.
+  const effectiveGroupId = resolveEffectiveGroupId(userData);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedActivity, setSelectedActivity] = useState('');
@@ -73,14 +91,24 @@ export const DeaconDashboard = () => {
   })();
 
   useEffect(() => {
-    if (!userData?.id) return;
+    if (!userData?.id || !effectiveGroupId) return;
 
-    // Fetch Points Log
+    // Fetch Points Log (the deacon's own log — already scoped by deaconId).
+    // We dedupe defensively in case the same record appears twice (e.g. after a
+    // backfill or a duplicate write race).
     const qPoints = query(collection(db, 'points_log'), where('deaconId', '==', userData.id));
     const unsubPoints = onSnapshot(qPoints, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      const seen = new Set<string>();
+      const data: any[] = [];
+      snapshot.docs.forEach(d => {
+        if (seen.has(d.id)) return; // dedupe
+        seen.add(d.id);
+        data.push({ id: d.id, ...d.data() });
+      });
       data.sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
       setPointsLog(data);
+    }, (err) => {
+      console.error('DeaconDashboard: points_log listener failed:', err);
     });
 
     // Fetch Subscription Status for Current Month
@@ -91,36 +119,60 @@ export const DeaconDashboard = () => {
       } else {
         setSubscription(null);
       }
+    }, (err) => {
+      console.error('DeaconDashboard: subscription listener failed:', err);
     });
 
     // Fetch Team Info
     if (userData.teamId) {
       getDoc(doc(db, 'teams', userData.teamId)).then((docSnap) => {
         if (docSnap.exists()) setTeam({ id: docSnap.id, ...docSnap.data() });
+      }).catch((err) => {
+        console.error('DeaconDashboard: team fetch failed:', err);
       });
     }
 
-    // Fetch Active Activities that require approval
-    const qActivities = query(collection(db, 'activity_types'), where('active', '==', true), where('requiresApproval', '==', true));
+    // Fetch Active Activities that require approval — group-scoped.
+    // NOTE: requires a composite index on (active, requiresApproval, groupId).
+    const qActivities = query(
+      collection(db, 'activity_types'),
+      where('active', '==', true),
+      where('requiresApproval', '==', true),
+      where('groupId', '==', effectiveGroupId)
+    );
     const unsubActivities = onSnapshot(qActivities, (snapshot) => {
       setActivities(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error('DeaconDashboard: activities listener failed (composite index on active+requiresApproval+groupId may be needed):', err);
     });
 
     // Fetch Afetqad Assignments for the liturgical week (Friday-to-Friday)
     const currentWeekKey = getLiturgicalWeekKey();
 
-    // Fetch Configured User Levels
-    const unsubLevels = onSnapshot(collection(db, 'levels'), (snap) => {
+    // Fetch Configured User Levels — group-scoped.
+    const qLevels = query(
+      collection(db, 'levels'),
+      where('groupId', '==', effectiveGroupId)
+    );
+    const unsubLevels = onSnapshot(qLevels, (snap) => {
       if (!snap.empty) {
         const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserLevel));
         list.sort((a, b) => a.levelNumber - b.levelNumber);
         setLevelsList(list);
+      } else {
+        // Fallback to defaults if no group-specific levels configured yet.
+        setLevelsList(DEFAULT_LEVELS);
       }
+    }, (err) => {
+      console.error('DeaconDashboard: levels listener failed:', err);
     });
 
+    // Afetqad assignments for this caller, scoped to their group.
+    // NOTE: requires a composite index on (callerId, groupId).
     const qAfetqad = query(
-      collection(db, 'afetqad_assignments'), 
-      where('callerId', '==', userData.id)
+      collection(db, 'afetqad_assignments'),
+      where('callerId', '==', userData.id),
+      where('groupId', '==', effectiveGroupId)
     );
     const unsubAfetqad = onSnapshot(qAfetqad, async (snapshot) => {
       let rawDocs = snapshot.docs;
@@ -128,22 +180,62 @@ export const DeaconDashboard = () => {
       const currentWeekDocs = rawDocs.filter(d => d.data().weekKey === currentWeekKey);
       const docsToUse = currentWeekDocs.length > 0 ? currentWeekDocs : rawDocs;
 
-      // Sort by priority and creation
-      const tasks = await Promise.all(docsToUse.map(async d => {
+      // Dedupe by targetId — if the same target was assigned twice this week
+      // (e.g. admin re-issued an assignment), keep the most actionable record.
+      const seenTargets = new Set<string>();
+      const uniqueDocs = docsToUse
+        .slice()
+        .sort((a, b) => {
+          // Prefer non-completed (actionable) records first; then by createdAt desc.
+          const aDone = a.data().status === 'completed' ? 1 : 0;
+          const bDone = b.data().status === 'completed' ? 1 : 0;
+          if (aDone !== bDone) return aDone - bDone;
+          const aTime = a.data().createdAt ? new Date(a.data().createdAt).getTime() : 0;
+          const bTime = b.data().createdAt ? new Date(b.data().createdAt).getTime() : 0;
+          return bTime - aTime;
+        })
+        .filter(d => {
+          const tId = d.data().targetId;
+          if (!tId) return true;
+          if (seenTargets.has(tId)) return false;
+          seenTargets.add(tId);
+          return true;
+        });
+
+      const tasks = await Promise.all(uniqueDocs.map(async d => {
         const docData = d.data();
-        const targetSnap = await getDoc(doc(db, 'users', docData.targetId));
+        let targetName = 'مجهول';
+        let targetPhone = '';
+        try {
+          const targetSnap = await getDoc(doc(db, 'users', docData.targetId));
+          if (targetSnap.exists()) {
+            const td: any = targetSnap.data();
+            targetName = td.fullName || 'مجهول';
+            targetPhone = td.ownPhone || td.parentPhone || '';
+          }
+        } catch (err) {
+          console.error('DeaconDashboard: failed to fetch afetqad target user:', err);
+        }
         return {
           id: d.id,
           ...docData,
-          targetName: targetSnap.exists() ? targetSnap.data().fullName : 'مجهول',
-          targetPhone: targetSnap.exists() ? targetSnap.data().ownPhone || targetSnap.data().parentPhone : ''
+          targetName,
+          targetPhone
         };
       }));
       setAfetqadTasks(tasks);
+    }, (err) => {
+      console.error('DeaconDashboard: afetqad listener failed (composite index on callerId+groupId may be needed):', err);
+      setAfetqadTasks([]);
     });
 
-    // Fetch Month Points for all deacons to determine Top 3 Standing
-    const qAllPoints = query(collection(db, 'points_log'), where('monthKey', '==', currentMonthKey));
+    // Fetch Month Points for all deacons in MY GROUP to determine ranking.
+    // NOTE: requires a composite index on (monthKey, groupId).
+    const qAllPoints = query(
+      collection(db, 'points_log'),
+      where('monthKey', '==', currentMonthKey),
+      where('groupId', '==', effectiveGroupId)
+    );
     const unsubAllPoints = onSnapshot(qAllPoints, (snap) => {
       const deaconTotals: Record<string, number> = {};
       snap.docs.forEach(d => {
@@ -155,6 +247,9 @@ export const DeaconDashboard = () => {
       const list = Object.entries(deaconTotals).map(([id, points]) => ({ id, points }));
       list.sort((a, b) => b.points - a.points);
       setAllDeaconMonthScores(list);
+    }, (err) => {
+      console.error('DeaconDashboard: all-points listener failed (composite index on monthKey+groupId may be needed):', err);
+      setAllDeaconMonthScores([]);
     });
 
     const unsubSettings = subscribeSystemSettings((cfg) => {
@@ -170,7 +265,93 @@ export const DeaconDashboard = () => {
       unsubAllPoints();
       unsubSettings();
     };
-  }, [userData, currentMonthKey]);
+  }, [userData, currentMonthKey, effectiveGroupId]);
+
+  // -------------------------------------------------------------
+  // Inter-Group Competitions: read-only listing for the deacon.
+  // Shows the deacon how their group is doing in any active
+  // competition. Deacons cannot create or modify competitions.
+  // -------------------------------------------------------------
+  useEffect(() => {
+    if (!effectiveGroupId) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+
+    const qCompetitions = query(
+      collection(db, 'group_competitions'),
+      where('active', '==', true)
+    );
+
+    const unsub = onSnapshot(qCompetitions, async (snap) => {
+      // Client-side filter:
+      //   - endDate >= today  (still ongoing)
+      //   - participatingGroupIds is empty (open to all groups) OR includes our groupId
+      const activeComps = snap.docs
+        .map(d => ({ id: d.id, ...(d.data() as any) }) as GroupCompetition & { id: string })
+        .filter((c) => {
+          const end = (c.endDate || '').slice(0, 10);
+          const isOngoing = !end || end >= today;
+          const parts: string[] = Array.isArray(c.participatingGroupIds) ? c.participatingGroupIds : [];
+          const isEligible = parts.length === 0 || parts.includes(effectiveGroupId);
+          return isOngoing && isEligible;
+        });
+
+      if (activeComps.length === 0) {
+        setCompetitions([]);
+        return;
+      }
+
+      // For each competition, look up our group's participant entry and compute rank.
+      const results = await Promise.all(activeComps.map(async (c) => {
+        try {
+          const qParts = query(
+            collection(db, 'group_competition_participants'),
+            where('competitionId', '==', c.id)
+          );
+          const partSnap = await getDocs(qParts);
+          const participants = partSnap.docs.map(d => ({ id: d.id, ...(d.data() as any) })) as Array<GroupCompetitionParticipant & { id: string }>;
+          participants.sort((a, b) => (b.score || 0) - (a.score || 0));
+
+          const myParticipant = participants.find(p => p.groupId === effectiveGroupId);
+          const rank = myParticipant ? participants.findIndex(p => p.groupId === effectiveGroupId) + 1 : null;
+
+          return {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            startDate: c.startDate,
+            endDate: c.endDate,
+            scoringMode: c.scoringMode,
+            score: myParticipant?.score || 0,
+            rank,
+            totalGroups: participants.length,
+            isParticipating: !!myParticipant
+          } as CompetitionInfo;
+        } catch (err) {
+          console.error(`DeaconDashboard: failed to fetch participants for competition ${c.id}:`, err);
+          return {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            startDate: c.startDate,
+            endDate: c.endDate,
+            scoringMode: c.scoringMode,
+            score: 0,
+            rank: null,
+            totalGroups: 0,
+            isParticipating: false
+          } as CompetitionInfo;
+        }
+      }));
+
+      setCompetitions(results);
+    }, (err) => {
+      console.error('DeaconDashboard: competitions listener failed:', err);
+      setCompetitions([]);
+    });
+
+    return () => unsub();
+  }, [effectiveGroupId]);
 
   const currentMonthPoints = pointsLog
     .filter(log => log.monthKey === currentMonthKey)
@@ -215,17 +396,22 @@ export const DeaconDashboard = () => {
 
   const handleRequestRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedActivity || !userData?.id) return;
+    if (!selectedActivity || !userData?.id || !effectiveGroupId) return;
     setRequestLoading(true);
     try {
       const act = activities.find(a => a.id === selectedActivity);
+      // Tag the request with the deacon's groupId so the receiving assistant
+      // can filter by their own group. This guarantees no cross-group leakage
+      // even before the assistant approves & writes the actual points_log doc.
       await addDoc(collection(db, 'registration_requests'), {
         deaconId: userData.id,
+        deaconName: userData.fullName || '',
         activityTypeId: selectedActivity,
         activityName: act?.name || '',
         notes: requestNotes.trim(),
         date: new Date().toISOString(),
-        status: 'pending'
+        status: 'pending',
+        groupId: effectiveGroupId
       });
       setSuccessMsg('تم إرسال طلبك للخادم للموافقة عليه بنجاح ✨');
       setIsModalOpen(false);
@@ -233,7 +419,8 @@ export const DeaconDashboard = () => {
       setRequestNotes('');
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (error) {
-      console.error(error);
+      console.error('DeaconDashboard: failed to submit registration request:', error);
+      alert('تعذر إرسال الطلب. يرجى المحاولة مرة أخرى لاحقاً.');
     } finally {
       setRequestLoading(false);
     }
@@ -545,6 +732,148 @@ export const DeaconDashboard = () => {
           </div>
         </div>
       </div>
+
+      {/* 📊 MY RANK IN MY GROUP (current month) */}
+      <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-slate-800 text-sm">ترتيبي في المجموعة</h3>
+              <p className="text-[11px] text-slate-400">
+                من إجمالي {allDeaconMonthScores.length || 0} شماس نشط في خورسك — شهر {currentMonthName}
+              </p>
+            </div>
+          </div>
+          <div className="text-center shrink-0 bg-gradient-to-br from-indigo-50 to-purple-50 px-4 py-2 rounded-2xl border border-indigo-100">
+            <div className="text-2xl font-black text-indigo-600 font-mono leading-none">
+              #{userRankPosition}
+            </div>
+            <div className="text-[10px] text-slate-500 font-bold mt-1">
+              من {Math.max(allDeaconMonthScores.length, userRankPosition)} شماس
+            </div>
+          </div>
+        </div>
+
+        {currentMonthPoints > 0 && distinctMonthScores.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-[11px] font-bold text-slate-500">
+              <span>تقدمك نحو المركز الأول</span>
+              <span className="font-mono">{currentMonthPoints} / {distinctMonthScores[0]} نقطة</span>
+            </div>
+            <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+              <div
+                className="bg-gradient-to-r from-indigo-500 to-purple-500 h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, Math.round((currentMonthPoints / (distinctMonthScores[0] || 1)) * 100))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {currentMonthPoints === 0 && (
+          <p className="text-[11px] text-slate-400 mt-1">
+            لا تزال بلا نقاط هذا الشهر — سجّل حضورك في القداسات والأنشطة لتدخل الترتيب.
+          </p>
+        )}
+
+        {/* Top 3 mini-leaderboard within the deacon's group */}
+        {allDeaconMonthScores.length > 0 && (
+          <div className="mt-4 space-y-1.5">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">المتصدرون في خورسك هذا الشهر</p>
+            {allDeaconMonthScores.slice(0, 3).map((s, idx) => {
+              const isMe = s.id === userData?.id;
+              return (
+                <div
+                  key={s.id}
+                  className={clsx(
+                    "flex items-center justify-between p-2 rounded-xl text-xs transition-colors",
+                    isMe
+                      ? "bg-indigo-50 border border-indigo-200"
+                      : "bg-slate-50"
+                  )}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className={clsx(
+                      "w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black",
+                      idx === 0 ? "bg-amber-100 text-amber-700" :
+                      idx === 1 ? "bg-slate-200 text-slate-600" :
+                      "bg-orange-100 text-orange-700"
+                    )}>
+                      {idx + 1}
+                    </span>
+                    <span className={clsx("font-bold", isMe ? "text-indigo-700" : "text-slate-600")}>
+                      {isMe ? 'أنت' : 'شماس آخر'}
+                    </span>
+                  </div>
+                  <span className="font-mono font-bold text-slate-800">{s.points} نقطة</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 🏆 INTER-GROUP COMPETITIONS (read-only) */}
+      {competitions.length > 0 && (
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="p-2 bg-purple-50 text-purple-600 rounded-xl">
+              <Trophy className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-slate-800 text-sm">المسابقات الجماعية</h3>
+              <p className="text-[11px] text-slate-400">متابعة ترتيب خورسك في المسابقات النشطة بين الخورسات</p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {competitions.map(comp => (
+              <div
+                key={comp.id}
+                className="p-4 rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50/50 to-indigo-50/30"
+              >
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-slate-800 text-sm truncate">{comp.name}</h4>
+                    {comp.description && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{comp.description}</p>
+                    )}
+                    <p className="text-[10px] text-slate-400 mt-1 flex items-center gap-1">
+                      <Calendar className="w-3 h-3" />
+                      تنتهي في: {comp.endDate ? new Date(comp.endDate).toLocaleDateString('ar-EG') : '—'}
+                    </p>
+                  </div>
+                  {comp.isParticipating ? (
+                    <div className="text-center shrink-0 bg-white px-3 py-2 rounded-xl border border-purple-200 shadow-xs">
+                      <div className="text-xl font-black text-purple-600 font-mono leading-none">
+                        {comp.rank ? `#${comp.rank}` : '—'}
+                      </div>
+                      <div className="text-[9px] text-slate-500 font-bold mt-1">
+                        من {comp.totalGroups} خورس
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2 py-1 bg-slate-100 text-slate-500 rounded-lg shrink-0">
+                      غير مشارك
+                    </span>
+                  )}
+                </div>
+                {comp.isParticipating && (
+                  <div className="flex items-center justify-between text-xs pt-2 border-t border-purple-100">
+                    <span className="text-slate-500 font-bold flex items-center gap-1">
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      نقاط خورسك:
+                    </span>
+                    <span className="font-mono font-black text-purple-700">{comp.score} نقطة</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 📜 POINTS & ACTIVITY HISTORY (Timeline) */}
       <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100">

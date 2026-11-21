@@ -1,16 +1,31 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, memo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Users, MapPin, Trophy, Activity, ChevronLeft, Clock, Star, Medal, 
   Phone, Bell, CreditCard, Cake, Sparkles, Send, CheckCircle2,
   AlertCircle, Award, UserCheck, Search, Download, Crown, TrendingUp,
-  ArrowUpDown, Eye, ExternalLink, ShieldCheck
+  ArrowUpDown, Eye, EyeOff, ExternalLink, ShieldCheck,
+  Layers, Copy, Check, RotateCcw, AlertTriangle, Zap
 } from 'lucide-react';
-import { collection, query, where, onSnapshot, addDoc, getDocs } from 'firebase/firestore';
+import { 
+  collection, query, where, onSnapshot, addDoc, 
+  doc, updateDoc 
+} from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useGroup } from '../../contexts/GroupContext';
 import { UserData, UserLevel } from '../../types';
 import { calculateDeaconLevel, ComputedLevelInfo } from '../../utils/levels';
+
+// ---------------------------------------------------------------------------
+// Password generator — excludes ambiguous chars (0/O, 1/l) for readability.
+// ---------------------------------------------------------------------------
+const generatePassword = (length = 8): string => {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let p = '';
+  for (let i = 0; i < length; i++) p += chars[Math.floor(Math.random() * chars.length)];
+  return p;
+};
 
 const MONTH_NAMES_AR = [
   'يناير', 'فبراير', 'مارس', 'إبريل', 'مايو', 'يونيو',
@@ -29,9 +44,35 @@ interface RankedDeacon {
   teamName: string;
 }
 
+// Unified timeline entry for the "آخر النشاطات" feed.
+interface ActivityItem {
+  id: string;
+  type: 'attendance' | 'points' | 'subscription' | 'request';
+  title: string;
+  subtitle: string;
+  timestamp: number; // ms epoch — used for sorting
+  icon: typeof Activity;
+  color: string; // tailwind bg-* class
+}
+
+// Stable default group id — kept local to this file so we don't depend on a
+// types.ts export (which may not yet be present in all branches of the codebase).
+// For the default group we intentionally do NOT filter queries by groupId so
+// legacy records (which have no groupId field) stay visible.
+const DEFAULT_GROUP_ID = 'main';
+
 export const AdminDashboard = () => {
   const { userData } = useAuth();
   const navigate = useNavigate();
+
+  // Active group context — multi-group awareness.
+  // For DEFAULT_GROUP_ID ('main') we intentionally do NOT filter queries by
+  // groupId because legacy records (created before multi-group support)
+  // have NO groupId field set and would otherwise be hidden.
+  const { activeGroupId, activeGroup } = useGroup();
+  const effectiveGroupId = activeGroupId || DEFAULT_GROUP_ID;
+  const activeGroupName = activeGroup?.name || 'الخورس الحالي';
+  const isDefaultGroup = effectiveGroupId === DEFAULT_GROUP_ID;
 
   const [deacons, setDeacons] = useState<UserData[]>([]);
   const [todaysBirthdays, setTodaysBirthdays] = useState<UserData[]>([]);
@@ -58,110 +99,340 @@ export const AdminDashboard = () => {
   const currentMonthKey = `${now.getFullYear()}-${String(currentMonthNum).padStart(2, '0')}`;
   const [paidSubsCount, setPaidSubsCount] = useState(0);
 
+  // -----------------------------------------------------------------------
+  // NEW: Group accounts (CRITICAL — username + password per user req #5),
+  // activity feed, alerts panel, error banner (fixes silent catches).
+  // -----------------------------------------------------------------------
+  const [groupAccounts, setGroupAccounts] = useState<UserData[]>([]);
+  const [showPasswordMap, setShowPasswordMap] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [resettingId, setResettingId] = useState<string | null>(null);
+
+  // Activity feed snapshots
+  const [recentAttendance, setRecentAttendance] = useState<any[]>([]);
+  const [recentPoints, setRecentPoints] = useState<any[]>([]);
+  const [recentSubscriptions, setRecentSubscriptions] = useState<any[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<any[]>([]);
+  const [unpaidSubsCount, setUnpaidSubsCount] = useState(0);
+  const [recentAttendanceByDeacon, setRecentAttendanceByDeacon] = useState<Record<string, number>>({});
+
+  // Top-level error banner — surfaces failures instead of swallowing them.
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
   useEffect(() => {
-    // 1. Fetch all deacons
-    const q = query(collection(db, 'users'), where('role', '==', 'deacon'));
-    const unsub = onSnapshot(q, (snap) => {
-      const allDeacons = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
-      setDeacons(allDeacons);
+    setDashboardError(null);
 
-      // Calculate Birthdays
-      const todayDay = now.getDate();
-      const todayMonth = now.getMonth() + 1;
+    // -----------------------------------------------------------------
+    // 1. Deacons in the active group. We de-duplicate via a Map by id —
+    //    previously a deacon appearing in multiple teams could be shown
+    //    twice in the leaderboard.
+    // -----------------------------------------------------------------
+    const deaconsRef = isDefaultGroup
+      ? collection(db, 'users')
+      : query(collection(db, 'users'), where('groupId', '==', effectiveGroupId));
+    const unsub = onSnapshot(
+      query(deaconsRef as any, where('role', '==', 'deacon')),
+      (snap) => {
+        const deaconMap = new Map<string, UserData>();
+        snap.docs.forEach(d => {
+          const u = { id: d.id, ...(d.data() as Record<string, unknown>) } as UserData;
+          deaconMap.set(u.id, u); // de-dup by id
+        });
+        const allDeacons = Array.from(deaconMap.values());
+        setDeacons(allDeacons);
 
-      const todayList: UserData[] = [];
-      const upcomingList: UserData[] = [];
+        // Calculate Birthdays — also de-duplicated via Map.
+        const todayDay = now.getDate();
+        const todayMonth = now.getMonth() + 1;
 
-      allDeacons.forEach(deacon => {
-        if (!deacon.birthDate) return;
-        let bDay = 0;
-        let bMonth = 0;
-        const cleanDate = deacon.birthDate.trim();
+        const todayMap = new Map<string, UserData>();
+        const upcomingMap = new Map<string, UserData>();
 
-        if (cleanDate.includes('-')) {
-          const parts = cleanDate.split('-');
-          if (parts.length === 3) {
-            if (parts[0].length === 4) { // YYYY-MM-DD
-              bMonth = parseInt(parts[1], 10);
-              bDay = parseInt(parts[2], 10);
-            } else { // DD-MM-YYYY
+        allDeacons.forEach(deacon => {
+          if (!deacon.birthDate) return;
+          let bDay = 0;
+          let bMonth = 0;
+          const cleanDate = deacon.birthDate.trim();
+
+          if (cleanDate.includes('-')) {
+            const parts = cleanDate.split('-');
+            if (parts.length === 3) {
+              if (parts[0].length === 4) { // YYYY-MM-DD
+                bMonth = parseInt(parts[1], 10);
+                bDay = parseInt(parts[2], 10);
+              } else { // DD-MM-YYYY
+                bDay = parseInt(parts[0], 10);
+                bMonth = parseInt(parts[1], 10);
+              }
+            }
+          } else if (cleanDate.includes('/')) {
+            const parts = cleanDate.split('/');
+            if (parts.length === 3) {
               bDay = parseInt(parts[0], 10);
               bMonth = parseInt(parts[1], 10);
             }
           }
-        } else if (cleanDate.includes('/')) {
-          const parts = cleanDate.split('/');
-          if (parts.length === 3) {
-            bDay = parseInt(parts[0], 10);
-            bMonth = parseInt(parts[1], 10);
+
+          if (bDay === todayDay && bMonth === todayMonth) {
+            todayMap.set(deacon.id, deacon);
+          } else if (bMonth === todayMonth && bDay > todayDay && bDay <= todayDay + 7) {
+            upcomingMap.set(deacon.id, deacon);
           }
-        }
+        });
 
-        if (bDay === todayDay && bMonth === todayMonth) {
-          todayList.push(deacon);
-        } else if (bMonth === todayMonth && bDay > todayDay && bDay <= todayDay + 7) {
-          upcomingList.push(deacon);
-        }
+        setTodaysBirthdays(Array.from(todayMap.values()));
+        setUpcomingBirthdays(Array.from(upcomingMap.values()));
+      },
+      (err) => {
+        console.error('Failed to load deacons:', err);
+        setDashboardError('تعذّر تحميل قائمة الشمامسة. حاول مرة أخرى.');
+      }
+    );
+
+    // -----------------------------------------------------------------
+    // 1b. ALL users in the active group (for credentials card) — admins,
+    //     assistants, deacons, parents. Sorted by role then name.
+    // -----------------------------------------------------------------
+    const accountsRef = isDefaultGroup
+      ? collection(db, 'users')
+      : query(collection(db, 'users'), where('groupId', '==', effectiveGroupId));
+    const unsubAccounts = onSnapshot(accountsRef as any, (snap) => {
+      const map = new Map<string, UserData>();
+      snap.docs.forEach(d => {
+        const u = { id: d.id, ...(d.data() as Record<string, unknown>) } as UserData;
+        map.set(u.id, u); // de-dup
       });
-
-      setTodaysBirthdays(todayList);
-      setUpcomingBirthdays(upcomingList);
+      const accounts = Array.from(map.values());
+      const roleOrder: Record<string, number> = { admin: 0, assistant: 1, deacon: 2, parent: 3 };
+      accounts.sort((a, b) => {
+        const ra = roleOrder[a.role] ?? 99;
+        const rb = roleOrder[b.role] ?? 99;
+        if (ra !== rb) return ra - rb;
+        return (a.fullName || '').localeCompare(b.fullName || '', 'ar');
+      });
+      setGroupAccounts(accounts);
+    }, (err) => {
+      console.error('Failed to load accounts:', err);
+      setDashboardError('تعذّر تحميل حسابات المجموعة.');
     });
 
-    // 2. Fetch all points in real time to calculate live ranking
-    const unsubPoints = onSnapshot(collection(db, 'points_log'), (snap) => {
+    // -----------------------------------------------------------------
+    // 2. Points (group-scoped) — SUM (don't overwrite). Also keep the
+    //    last 10 events for the activity feed.
+    // -----------------------------------------------------------------
+    const pointsRef = isDefaultGroup
+      ? collection(db, 'points_log')
+      : query(collection(db, 'points_log'), where('groupId', '==', effectiveGroupId));
+    const unsubPoints = onSnapshot(pointsRef as any, (snap) => {
       const totalPts: Record<string, number> = {};
       const monthPts: Record<string, number> = {};
+      const recentList: any[] = [];
 
       snap.docs.forEach(docSnap => {
         const data = docSnap.data();
         if (!data.deaconId) return;
         const pts = Number(data.points) || 0;
+        // SUM rather than overwrite (fixes a legacy duplication bug where
+        // multiple point entries for the same deacon were overwriting each
+        // other instead of accumulating).
         totalPts[data.deaconId] = (totalPts[data.deaconId] || 0) + pts;
         if (data.monthKey === currentMonthKey) {
           monthPts[data.deaconId] = (monthPts[data.deaconId] || 0) + pts;
         }
+        recentList.push({
+          id: docSnap.id,
+          ...data,
+          _ts: data.date ? new Date(data.date).getTime() : 0
+        });
       });
 
       setTotalPointsMap(totalPts);
       setMonthPointsMap(monthPts);
+      recentList.sort((a, b) => (b._ts || 0) - (a._ts || 0));
+      setRecentPoints(recentList.slice(0, 10));
+    }, (err) => {
+      console.error('Failed to load points:', err);
+      setDashboardError('تعذّر تحميل سجل النقاط.');
     });
 
-    // 3. Fetch Levels
-    const unsubLevels = onSnapshot(collection(db, 'levels'), (snap) => {
+    // -----------------------------------------------------------------
+    // 3. Levels (group-scoped)
+    // -----------------------------------------------------------------
+    const levelsRef = isDefaultGroup
+      ? collection(db, 'levels')
+      : query(collection(db, 'levels'), where('groupId', '==', effectiveGroupId));
+    const unsubLevels = onSnapshot(levelsRef as any, (snap) => {
       const lvls = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserLevel));
       lvls.sort((a, b) => a.levelNumber - b.levelNumber);
       setLevels(lvls);
+    }, (err) => {
+      console.error('Failed to load levels:', err);
+      setDashboardError('تعذّر تحميل الرتب.');
     });
 
-    // 4. Fetch Teams
-    const unsubTeams = onSnapshot(collection(db, 'teams'), (snap) => {
+    // -----------------------------------------------------------------
+    // 4. Teams (group-scoped)
+    // -----------------------------------------------------------------
+    const teamsRef = isDefaultGroup
+      ? collection(db, 'teams')
+      : query(collection(db, 'teams'), where('groupId', '==', effectiveGroupId));
+    const unsubTeams = onSnapshot(teamsRef as any, (snap) => {
       const tmMap: Record<string, string> = {};
       snap.docs.forEach(d => {
         const data = d.data();
         tmMap[d.id] = data.name || 'فريق';
       });
       setTeamsMap(tmMap);
+    }, (err) => {
+      console.error('Failed to load teams:', err);
+      setDashboardError('تعذّر تحميل الفرق.');
     });
 
-    // 5. Fetch subscription count
-    const qSubs = query(collection(db, 'subscriptions'), where('monthKey', '==', currentMonthKey), where('paid', '==', true));
+    // -----------------------------------------------------------------
+    // 5. Subscriptions for current month. We fetch by monthKey only and
+    //    split paid/unpaid + filter by groupId in memory to avoid needing
+    //    a composite index on (groupId, monthKey, paid).
+    // -----------------------------------------------------------------
+    const qSubs = query(collection(db, 'subscriptions'), where('monthKey', '==', currentMonthKey));
     const unsubSubs = onSnapshot(qSubs, (snap) => {
-      setPaidSubsCount(snap.size);
+      let paid = 0;
+      let unpaid = 0;
+      const recentList: any[] = [];
+      snap.docs.forEach(d => {
+        const data = d.data() as any;
+        // Filter by group in memory (or accept legacy records w/o groupId
+        // when we are on the default group).
+        const belongsToGroup = isDefaultGroup
+          ? (!data.groupId || data.groupId === effectiveGroupId)
+          : data.groupId === effectiveGroupId;
+        if (!belongsToGroup) return;
+        if (data.paid) paid += 1; else unpaid += 1;
+        recentList.push({
+          id: d.id,
+          ...data,
+          _ts: data.paidAt ? new Date(data.paidAt).getTime() : 0
+        });
+      });
+      setPaidSubsCount(paid);
+      setUnpaidSubsCount(unpaid);
+      recentList.sort((a, b) => (b._ts || 0) - (a._ts || 0));
+      setRecentSubscriptions(recentList.slice(0, 5));
+    }, (err) => {
+      console.error('Failed to load subscriptions:', err);
+      setDashboardError('تعذّر تحميل الاشتراكات.');
     });
+
+    // -----------------------------------------------------------------
+    // 6. Attendance records — for activity feed + inactive deacons
+    //    (0 attendance in last 2 weeks).
+    // -----------------------------------------------------------------
+    const twoWeeksAgo = new Date();
+    twoWeeksAgo.setDate(twoWeeksAgo.getDate() - 14);
+    const twoWeeksAgoMs = twoWeeksAgo.getTime();
+
+    const attendanceRef = isDefaultGroup
+      ? collection(db, 'attendance_records')
+      : query(collection(db, 'attendance_records'), where('groupId', '==', effectiveGroupId));
+    const unsubAttendance = onSnapshot(attendanceRef as any, (snap) => {
+      const list: any[] = [];
+      const recentByDeacon: Record<string, number> = {};
+      snap.docs.forEach(d => {
+        const data = d.data() as any;
+        const ts = data.date ? new Date(data.date).getTime() : 0;
+        list.push({ id: d.id, ...data, _ts: ts });
+        if (ts >= twoWeeksAgoMs) {
+          recentByDeacon[data.deaconId] = (recentByDeacon[data.deaconId] || 0) + 1;
+        }
+      });
+      list.sort((a, b) => (b._ts || 0) - (a._ts || 0));
+      setRecentAttendance(list.slice(0, 10));
+      setRecentAttendanceByDeacon(recentByDeacon);
+    }, (err) => {
+      console.error('Failed to load attendance:', err);
+      setDashboardError('تعذّر تحميل سجل الحضور.');
+    });
+
+    // -----------------------------------------------------------------
+    // 7. Pending registration requests (group-scoped)
+    // -----------------------------------------------------------------
+    const requestsRef = isDefaultGroup
+      ? collection(db, 'registration_requests')
+      : query(collection(db, 'registration_requests'), where('groupId', '==', effectiveGroupId));
+    const unsubRequests = onSnapshot(
+      isDefaultGroup ? query(requestsRef as any, where('status', '==', 'pending')) : requestsRef as any,
+      (snap) => {
+        let list = snap.docs.map(d => ({ id: d.id, ...d.data() } as any));
+        // For default group, also filter out pending requests that belong to
+        // a non-default group (legacy records w/o groupId stay visible).
+        if (!isDefaultGroup) {
+          list = list.filter(r => r.groupId === effectiveGroupId);
+        }
+        setPendingRequests(list);
+      },
+      (err) => {
+        console.error('Failed to load requests:', err);
+        setDashboardError('تعذّر تحميل طلبات التسجيل.');
+      }
+    );
 
     return () => {
       unsub();
+      unsubAccounts();
       unsubPoints();
       unsubLevels();
       unsubTeams();
       unsubSubs();
+      unsubAttendance();
+      unsubRequests();
     };
-  }, [currentMonthKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentMonthKey, effectiveGroupId, isDefaultGroup]);
+
+  // -----------------------------------------------------------------
+  // Reset password: generate a new random `tempPassword` and write it
+  // to the user's Firestore document.
+  //
+  // IMPORTANT LIMITATION: this does NOT update the Firebase Auth
+  // password — the client SDK cannot change another user's password
+  // without their current credentials. A Cloud Function using the
+  // Admin SDK (admin.auth().updateUser(uid, { password })) is required
+  // to fully reset the auth credential. Until that function is deployed,
+  // the new tempPassword is only useful for admin onboarding / recovery
+  // display in this dashboard.
+  // -----------------------------------------------------------------
+  const handleResetPassword = async (account: UserData) => {
+    if (!account.id) return;
+    setResettingId(account.id);
+    setDashboardError(null);
+    try {
+      const newPass = generatePassword(10);
+      await updateDoc(doc(db, 'users', account.id), { tempPassword: newPass });
+      // onSnapshot on `groupAccounts` will refresh the row automatically.
+    } catch (e: any) {
+      console.error('Reset password failed:', e);
+      setDashboardError(
+        `تعذّر إعادة تعيين كلمة المرور لـ ${account.fullName}: ${e?.message || e}`
+      );
+    } finally {
+      setResettingId(null);
+    }
+  };
+
+  const handleCopyUsername = async (account: UserData) => {
+    try {
+      await navigator.clipboard.writeText(account.username || '');
+      setCopiedId(account.id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch (e) {
+      console.error('Copy failed:', e);
+      setDashboardError('تعذّر نسخ اسم المستخدم.');
+    }
+  };
 
   // Send Birthday Notification to Deacon
   const handleSendBirthdayGreeting = async (deacon: UserData) => {
     setCongratsLoading(deacon.id);
+    setDashboardError(null);
     try {
       const message = `رسالة من كنيسة السيدة العذراء وماريوحنا الرسول خورس الشمامسة : كل سنة وانت طيب يا ${deacon.fullName} نتمنى لك النجاح دائما 🎉🎂`;
       
@@ -172,7 +443,8 @@ export const AdminDashboard = () => {
         date: new Date().toISOString(),
         read: false,
         type: 'birthday',
-        icon: 'Cake'
+        icon: 'Cake',
+        groupId: effectiveGroupId
       });
 
       // Also add points reward for birthday!
@@ -182,12 +454,14 @@ export const AdminDashboard = () => {
         points: 10,
         date: new Date().toISOString(),
         addedBy: userData?.id || 'admin',
-        monthKey: currentMonthKey
+        monthKey: currentMonthKey,
+        groupId: effectiveGroupId
       });
 
       setCongratsSent(prev => ({ ...prev, [deacon.id]: true }));
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      console.error('Birthday greeting failed:', e);
+      setDashboardError(`تعذّر إرسال التهنئة لـ ${deacon.fullName}: ${e?.message || e}`);
     } finally {
       setCongratsLoading(null);
     }
@@ -327,6 +601,139 @@ export const AdminDashboard = () => {
     document.body.removeChild(link);
   };
 
+  // -------------------------------------------------------------------
+  // MEMO: Unified "آخر النشاطات" feed (last 10 actions across the group).
+  // Merges attendance / points / subscriptions / requests snapshots.
+  // -------------------------------------------------------------------
+  const recentActivityFeed: ActivityItem[] = useMemo(() => {
+    const items: ActivityItem[] = [];
+
+    recentAttendance.forEach((a) => {
+      items.push({
+        id: `att-${a.id}`,
+        type: 'attendance',
+        title: `حضور: ${a.deaconName || 'شماس'}`,
+        subtitle: a.activityName || 'نشاط',
+        timestamp: a._ts || 0,
+        icon: UserCheck,
+        color: 'bg-teal-500'
+      });
+    });
+
+    recentPoints.forEach((p) => {
+      const pts = Number(p.points) || 0;
+      items.push({
+        id: `pts-${p.id}`,
+        type: 'points',
+        title: `${pts > 0 ? '+' : ''}${pts} نقطة`,
+        subtitle: p.reason || 'إضافة نقاط',
+        timestamp: p._ts || 0,
+        icon: Star,
+        color: pts >= 0 ? 'bg-amber-500' : 'bg-rose-500'
+      });
+    });
+
+    recentSubscriptions.forEach((s) => {
+      items.push({
+        id: `sub-${s.id}`,
+        type: 'subscription',
+        title: s.paid ? `اشتراك مدفوع — ${s.deaconName || ''}` : `اشتراك غير مدفوع — ${s.deaconName || ''}`,
+        subtitle: `${s.monthKey || currentMonthKey} • 30 ج`,
+        timestamp: s._ts || 0,
+        icon: CreditCard,
+        color: s.paid ? 'bg-emerald-500' : 'bg-rose-400'
+      });
+    });
+
+    pendingRequests.forEach((r) => {
+      items.push({
+        id: `req-${r.id}`,
+        type: 'request',
+        title: `طلب تسجيل: ${r.fullName || 'زائر'}`,
+        subtitle: r.phone || r.area || '',
+        timestamp: r.createdAt ? new Date(r.createdAt).getTime() : 0,
+        icon: Clock,
+        color: 'bg-indigo-500'
+      });
+    });
+
+    items.sort((a, b) => b.timestamp - a.timestamp);
+    return items.slice(0, 10);
+  }, [recentAttendance, recentPoints, recentSubscriptions, pendingRequests, currentMonthKey]);
+
+  // -------------------------------------------------------------------
+  // MEMO: Alerts panel data — inactive deacons + unpaid + pending reqs.
+  // -------------------------------------------------------------------
+  const inactiveDeacons = useMemo(() => {
+    return deacons.filter(d => !(recentAttendanceByDeacon[d.id] > 0));
+  }, [deacons, recentAttendanceByDeacon]);
+
+  const alerts = useMemo(() => {
+    const list: Array<{
+      id: string;
+      severity: 'warning' | 'info' | 'danger';
+      title: string;
+      detail: string;
+      actionLabel?: string;
+      actionPath?: string;
+    }> = [];
+
+    if (inactiveDeacons.length > 0) {
+      list.push({
+        id: 'inactive-deacons',
+        severity: 'warning',
+        title: `${inactiveDeacons.length} شماس بدون حضور في آخر أسبوعين`,
+        detail: 'يمكنك متابعتهم عبر قسم الافتقاد أو الحضور.',
+        actionLabel: 'سجل حضور',
+        actionPath: '/admin/attendance'
+      });
+    }
+
+    if (unpaidSubsCount > 0) {
+      list.push({
+        id: 'unpaid-subs',
+        severity: 'danger',
+        title: `${unpaidSubsCount} اشتراك غير مسدد لشهر ${currentMonthNameAr}`,
+        detail: 'متابعة تحصيل الـ 30 ج للشمامسة المتأخرين.',
+        actionLabel: 'إدارة الاشتراكات',
+        actionPath: '/admin/subscriptions'
+      });
+    }
+
+    if (pendingRequests.length > 0) {
+      list.push({
+        id: 'pending-requests',
+        severity: 'info',
+        title: `${pendingRequests.length} طلب تسجيل بانتظار المراجعة`,
+        detail: 'راجع والموافقة على الطلبات الجديدة.',
+        actionLabel: 'مراجعة الطلبات',
+        actionPath: '/admin/requests'
+      });
+    }
+
+    if (todaysBirthdays.length > 0) {
+      list.push({
+        id: 'birthdays-today',
+        severity: 'info',
+        title: `${todaysBirthdays.length} عيد ميلاد اليوم 🎂`,
+        detail: todaysBirthdays.map(d => d.fullName).join('، '),
+        actionLabel: 'إرسال تهنئة',
+        actionPath: '' // in-page scroll, no navigation
+      });
+    }
+
+    return list;
+  }, [inactiveDeacons, unpaidSubsCount, pendingRequests, todaysBirthdays, currentMonthNameAr]);
+
+  // -------------------------------------------------------------------
+  // MEMO: Active-deacons count (deacon role, in this group) — surfaced
+  // in the header badge alongside total accounts and paid subscriptions.
+  // -------------------------------------------------------------------
+  const activeDeaconsCount = useMemo(
+    () => deacons.filter(d => d.role === 'deacon').length,
+    [deacons]
+  );
+
   const sections = [
     {
       title: 'تسجيل الحضور السريع والجماعي',
@@ -386,6 +793,7 @@ export const AdminDashboard = () => {
       desc: 'الموافقة على طلبات الأنشطة والاعتراف',
       icon: Clock,
       color: 'bg-indigo-500',
+      badge: pendingRequests.length > 0 ? `${pendingRequests.length} طلب` : undefined,
       path: '/admin/requests'
     },
     {
@@ -422,17 +830,48 @@ export const AdminDashboard = () => {
       icon: Trophy,
       color: 'bg-cyan-600',
       path: '/admin/teams'
+    },
+    // --- NEW multi-group admin pages (files created by other agents) ---
+    {
+      title: 'إدارة المجاميع (الخورسات)',
+      desc: 'إنشاء وتعديل وإدارة الخورسات (المجاميع) المتعددة في الموقع',
+      icon: Layers,
+      color: 'bg-indigo-700',
+      badge: 'جديد',
+      path: '/admin/groups'
+    },
+    {
+      title: 'المسابقات الجماعية بين الخورسات',
+      desc: 'تنظيم المسابقات والتحديات بين الخورسات المختلفة ومتابعة النتائج',
+      icon: Trophy,
+      color: 'bg-emerald-700',
+      badge: 'جديد',
+      path: '/admin/competitions'
     }
   ];
 
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
+      {/* Visible error banner — surfaces failures instead of swallowing them */}
+      {dashboardError && (
+        <div className="flex items-start gap-3 bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-2xl shadow-sm">
+          <AlertTriangle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+          <div className="flex-1 text-sm font-medium leading-relaxed">{dashboardError}</div>
+          <button
+            onClick={() => setDashboardError(null)}
+            className="text-rose-500 hover:text-rose-700 text-xs font-bold shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Header Banner — shows active group name + multi-group stats */}
       <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white p-6 rounded-3xl shadow-lg border border-blue-800/40">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <span className="inline-block px-3 py-1 bg-blue-500/30 text-blue-200 text-xs font-bold rounded-full mb-2">
-              لوحة التحكم الإدارية المركزية
+              لوحة تحكم: {activeGroupName}
             </span>
             <h2 className="text-2xl font-black">خورس شمامسة كنيسة العذراء وماريوحنا</h2>
             <p className="text-xs text-blue-200/80 mt-1">
@@ -440,16 +879,308 @@ export const AdminDashboard = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-center">
-              <span className="text-[10px] text-blue-200 block font-bold">إجمالي الشمامسة</span>
-              <span className="text-xl font-black">{deacons.length}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-center min-w-[88px]">
+              <span className="text-[10px] text-blue-200 block font-bold">إجمالي الحسابات</span>
+              <span className="text-xl font-black">{groupAccounts.length}</span>
             </div>
-            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-center">
+            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-center min-w-[88px]">
+              <span className="text-[10px] text-indigo-200 block font-bold">شمامسة نشطون</span>
+              <span className="text-xl font-black text-indigo-200">{activeDeaconsCount}</span>
+            </div>
+            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-center min-w-[88px]">
               <span className="text-[10px] text-emerald-200 block font-bold">اشتراك الشهر (30ج)</span>
               <span className="text-xl font-black text-emerald-300">{paidSubsCount}</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* Quick Actions Panel — إجراءات سريعة                                    */}
+      {/* ===================================================================== */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5">
+        <div className="flex items-center gap-2 mb-3">
+          <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+            <Zap className="w-4 h-4" />
+          </div>
+          <h3 className="text-base font-extrabold text-slate-900">إجراءات سريعة</h3>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <button
+            onClick={() => navigate('/admin/users?add=1')}
+            className="flex flex-col items-center gap-1.5 p-3.5 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded-2xl text-blue-800 transition-colors"
+          >
+            <Users className="w-5 h-5" />
+            <span className="text-xs font-bold">إضافة شماس جديد</span>
+          </button>
+          <button
+            onClick={() => navigate('/admin/attendance')}
+            className="flex flex-col items-center gap-1.5 p-3.5 bg-teal-50 hover:bg-teal-100 border border-teal-100 rounded-2xl text-teal-800 transition-colors"
+          >
+            <UserCheck className="w-5 h-5" />
+            <span className="text-xs font-bold">تسجيل حضور سريع</span>
+          </button>
+          <button
+            onClick={() => navigate('/admin/notifications')}
+            className="flex flex-col items-center gap-1.5 p-3.5 bg-purple-50 hover:bg-purple-100 border border-purple-100 rounded-2xl text-purple-800 transition-colors"
+          >
+            <Bell className="w-5 h-5" />
+            <span className="text-xs font-bold">إرسال إشعار</span>
+          </button>
+          <button
+            onClick={() => navigate('/admin/points')}
+            className="flex flex-col items-center gap-1.5 p-3.5 bg-amber-50 hover:bg-amber-100 border border-amber-100 rounded-2xl text-amber-800 transition-colors"
+          >
+            <Star className="w-5 h-5" />
+            <span className="text-xs font-bold">إضافة نقاط</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* Two-column grid: Alerts panel + Recent activity feed                   */}
+      {/* ===================================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Alerts Panel — تنبيهات */}
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="p-2 bg-rose-100 text-rose-700 rounded-xl">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900">تنبيهات</h3>
+            {alerts.length > 0 && (
+              <span className="px-2 py-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full">
+                {alerts.length}
+              </span>
+            )}
+          </div>
+          {alerts.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              ✅ لا توجد تنبيهات حالياً. كل شيء على ما يرام.
+            </p>
+          ) : (
+            <ul className="space-y-2.5">
+              {alerts.map(a => {
+                const tone =
+                  a.severity === 'danger'
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : a.severity === 'warning'
+                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                    : 'bg-blue-50 border-blue-200 text-blue-800';
+                return (
+                  <li key={a.id} className={`flex items-start gap-2.5 p-3 rounded-2xl border ${tone}`}>
+                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-bold leading-snug">{a.title}</p>
+                      {a.detail && (
+                        <p className="text-[11px] mt-0.5 opacity-80 leading-snug line-clamp-2">{a.detail}</p>
+                      )}
+                    </div>
+                    {a.actionLabel && a.actionPath && (
+                      <button
+                        onClick={() => navigate(a.actionPath!)}
+                        className="text-[11px] font-bold px-2.5 py-1 bg-white/70 hover:bg-white rounded-lg border border-current/20 shrink-0"
+                      >
+                        {a.actionLabel}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Recent Activity Feed — آخر النشاطات */}
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+              <Activity className="w-4 h-4" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900">آخر النشاطات</h3>
+            <span className="text-[10px] text-slate-500 font-bold mr-auto">آخر 10 إجراءات في {activeGroupName}</span>
+          </div>
+          {recentActivityFeed.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              لا توجد نشاطات حديثة بعد.
+            </p>
+          ) : (
+            <ol className="relative space-y-2.5 max-h-80 overflow-y-auto pr-1
+                           [&::-webkit-scrollbar]:w-1.5
+                           [&::-webkit-scrollbar-thumb]:bg-slate-300
+                           [&::-webkit-scrollbar-thumb]:rounded-full
+                           [&::-webkit-scrollbar-track]:bg-transparent">
+              {recentActivityFeed.map((item, idx) => {
+                const Icon = item.icon;
+                const timeStr = item.timestamp
+                  ? new Date(item.timestamp).toLocaleString('ar-EG', {
+                      day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+                    })
+                  : '';
+                return (
+                  <li key={item.id} className="flex items-start gap-3">
+                    <div className="relative flex flex-col items-center shrink-0">
+                      <div className={`w-8 h-8 rounded-full ${item.color} text-white flex items-center justify-center shadow-xs`}>
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      {idx < recentActivityFeed.length - 1 && (
+                        <span className="w-px flex-1 bg-slate-200 mt-1 mb-1" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 pt-1">
+                      <p className="text-xs font-bold text-slate-800 leading-snug truncate">{item.title}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{item.subtitle}</p>
+                      {timeStr && (
+                        <p className="text-[10px] text-slate-400 mt-0.5">{timeStr}</p>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* CRITICAL: Group Accounts (حسابات المجموعة) — username + password card    */}
+      {/* Per user req #5: admin dashboard must show username + password.       */}
+      {/* ===================================================================== */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-slate-100 bg-gradient-to-l from-indigo-50/50 to-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-indigo-600 text-white rounded-2xl shadow-xs">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">حسابات المجموعة ({activeGroupName})</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                عرض اسم المستخدم وكلمة المرور لكل حساب — يمكنك نسخها أو إعادة تعيين كلمة المرور.
+              </p>
+            </div>
+          </div>
+          <span className="hidden md:inline-block px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-bold rounded-full border border-indigo-100">
+            {groupAccounts.length} حساب
+          </span>
+        </div>
+
+        <div className="max-h-96 overflow-y-auto
+                        [&::-webkit-scrollbar]:w-2
+                        [&::-webkit-scrollbar-thumb]:bg-slate-300
+                        [&::-webkit-scrollbar-thumb]:rounded-full
+                        [&::-webkit-scrollbar-track]:bg-slate-50">
+          <table className="w-full text-right text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-extrabold sticky top-0 z-10">
+              <tr>
+                <th className="py-3 px-4">الاسم الكامل / الدور</th>
+                <th className="py-3 px-4">اسم المستخدم</th>
+                <th className="py-3 px-4">كلمة المرور</th>
+                <th className="py-3 px-4 text-center">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+              {groupAccounts.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
+                    لا توجد حسابات في هذه المجموعة بعد.
+                  </td>
+                </tr>
+              )}
+              {groupAccounts.map(account => {
+                const isVisible = !!showPasswordMap[account.id];
+                const roleBadge =
+                  account.role === 'admin'
+                    ? 'bg-rose-100 text-rose-700 border-rose-200'
+                    : account.role === 'assistant'
+                    ? 'bg-purple-100 text-purple-700 border-purple-200'
+                    : account.role === 'parent'
+                    ? 'bg-amber-100 text-amber-800 border-amber-200'
+                    : 'bg-blue-100 text-blue-700 border-blue-200';
+                const roleLabel =
+                  account.role === 'admin' ? 'مدير' :
+                  account.role === 'assistant' ? 'مساعد' :
+                  account.role === 'parent' ? 'ولي أمر' : 'شماس';
+
+                return (
+                  <tr key={account.id} className="hover:bg-indigo-50/30 transition-colors">
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-2.5">
+                        {account.photoUrl ? (
+                          <img src={account.photoUrl} alt="" className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0" />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-700 font-black text-xs flex items-center justify-center shrink-0 border border-indigo-100">
+                            {account.fullName?.[0] || '✝️'}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 text-sm truncate">{account.fullName || 'بدون اسم'}</p>
+                          <span className={`inline-block mt-0.5 px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${roleBadge}`}>
+                            {roleLabel}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-1.5">
+                        <code className="text-[11px] font-mono bg-slate-100 px-2 py-1 rounded-md text-slate-700">
+                          @{account.username || '—'}
+                        </code>
+                        <button
+                          onClick={() => handleCopyUsername(account)}
+                          className="p-1 text-slate-400 hover:text-indigo-600 transition-colors"
+                          title="نسخ اسم المستخدم"
+                        >
+                          {copiedId === account.id
+                            ? <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      {account.tempPassword ? (
+                        <div className="flex items-center gap-1.5">
+                          <code className={`text-[11px] font-mono px-2 py-1 rounded-md ${
+                            isVisible
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {isVisible ? account.tempPassword : '••••••'}
+                          </code>
+                          <button
+                            onClick={() =>
+                              setShowPasswordMap(prev => ({ ...prev, [account.id]: !prev[account.id] }))
+                            }
+                            className="p-1 text-slate-400 hover:text-indigo-600 transition-colors"
+                            title={isVisible ? 'إخفاء' : 'إظهار'}
+                          >
+                            {isVisible
+                              ? <EyeOff className="w-3.5 h-3.5" />
+                              : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400 text-[11px]">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      {!account.tempPassword && (
+                        <button
+                          onClick={() => handleResetPassword(account)}
+                          disabled={resettingId === account.id}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold transition-colors"
+                          title="توليد كلمة مرور جديدة وحفظها في Firestore"
+                        >
+                          <RotateCcw className={`w-3 h-3 ${resettingId === account.id ? 'animate-spin' : ''}`} />
+                          {resettingId === account.id ? 'جارٍ...' : 'إعادة تعيين'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
 

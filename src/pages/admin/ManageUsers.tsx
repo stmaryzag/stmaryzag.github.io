@@ -1,13 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { collection, onSnapshot, setDoc, doc, updateDoc, deleteDoc } from 'firebase/firestore';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { collection, onSnapshot, setDoc, doc, updateDoc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { createAuthUser } from '../../lib/adminAuth';
 import { 
   Users, Plus, Loader2, User, Search, Edit3, CheckCircle, 
   AlertCircle, Download, Phone, MapPin, Calendar, FileSpreadsheet,
-  UploadCloud, Copy, Check, ShieldCheck, HeartHandshake, Sparkles, Link2
+  UploadCloud, Copy, Check, ShieldCheck, HeartHandshake, Sparkles, Link2,
+  Eye, EyeOff, Filter
 } from 'lucide-react';
-import { Role, UserData } from '../../types';
+import { Role, UserData, Group, DEFAULT_GROUP_ID } from '../../types';
 import { parseExcelFile, ParsedDeaconRow } from '../../utils/excelImport';
 import { 
   createAndLinkParentAccount, 
@@ -15,9 +16,30 @@ import {
   generateParentUsername, 
   ParentCreationResult 
 } from '../../utils/parentGenerator';
+import { useGroup } from '../../contexts/GroupContext';
+import { useAuth } from '../../contexts/AuthContext';
 
 export const ManageUsers = () => {
-  const [users, setUsers] = useState<UserData[]>([]);
+  const { activeGroupId, activeGroup } = useGroup();
+  const { userData: currentUser } = useAuth();
+  const isAdmin = currentUser?.role === 'admin';
+
+  // Raw subscriptions — group-scoped users + ALL admins (across every group).
+  // The merged `users` array (below) is what the UI renders.
+  const [groupUsers, setGroupUsers] = useState<UserData[]>([]);
+  const [allAdmins, setAllAdmins] = useState<UserData[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+
+  // UI filter state
+  // selectedGroupFilter: 'active' (uses activeGroupId) | 'all' | a specific groupId
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('active');
+  const [showAllAdmins, setShowAllAdmins] = useState(true);
+
+  // Credentials display state
+  const [copiedUsernameId, setCopiedUsernameId] = useState<string | null>(null);
+  const [copiedPasswordId, setCopiedPasswordId] = useState<string | null>(null);
+  const [revealedPasswordIds, setRevealedPasswordIds] = useState<Set<string>>(new Set());
+
   const [areas, setAreas] = useState<any[]>([]);
   const [teams, setTeams] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,12 +79,59 @@ export const ManageUsers = () => {
   const [copiedCredentials, setCopiedCredentials] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
 
+  // Resolve the effective group id used for the Firestore subscription.
+  // - 'active'  -> activeGroupId (the current group from GroupContext)
+  // - 'all'     -> no filter (cross-group view, admin only)
+  // - otherwise -> a specific group id selected from the dropdown
+  const effectiveGroupFilter = selectedGroupFilter === 'active' ? activeGroupId : selectedGroupFilter;
+
+  // Helper: name lookup for a group id (used by group column + dropdown labels)
+  const groupNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    groups.forEach(g => map.set(g.id, g.name));
+    return map;
+  }, [groups]);
+
+  // Merged list shown in the UI = group-scoped users + (optionally) all admins
+  // from every group so the admin can see/manage sibling admins.
+  const users = useMemo(() => {
+    const merged = new Map<string, UserData>();
+    groupUsers.forEach(u => merged.set(u.id, u));
+    if (showAllAdmins) {
+      allAdmins.forEach(u => merged.set(u.id, u));
+    }
+    return Array.from(merged.values());
+  }, [groupUsers, allAdmins, showAllAdmins]);
+
   useEffect(() => {
-    const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
-      setUsers(data);
+    // 1) Groups list (for the dropdown + group name column)
+    const unsubGroups = onSnapshot(collection(db, 'groups'), (snapshot) => {
+      setGroups(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Group)));
     });
 
+    // 2) Main user list — filtered by the effective group id
+    let unsubUsers;
+    if (effectiveGroupFilter === 'all') {
+      // "كل المجموعات" — show every user regardless of group (admin only path)
+      unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+        setGroupUsers(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+      });
+    } else {
+      const q = query(collection(db, 'users'), where('groupId', '==', effectiveGroupFilter));
+      unsubUsers = onSnapshot(q, (snapshot) => {
+        setGroupUsers(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+      });
+    }
+
+    // 3) ALL admins (regardless of group) — so the admin can see other admins
+    //    from sibling groups. Toggle `showAllAdmins` controls whether these
+    //    are merged into the rendered list.
+    const adminsQuery = query(collection(db, 'users'), where('role', '==', 'admin'));
+    const unsubAdmins = onSnapshot(adminsQuery, (snapshot) => {
+      setAllAdmins(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+    });
+
+    // 4) Areas + Teams (kept as-is for the edit form dropdowns)
     const unsubAreas = onSnapshot(collection(db, 'areas'), (snapshot) => {
       setAreas(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
     });
@@ -72,11 +141,40 @@ export const ManageUsers = () => {
     });
 
     return () => {
+      unsubGroups();
       unsubUsers();
+      unsubAdmins();
       unsubAreas();
       unsubTeams();
     };
-  }, []);
+  }, [effectiveGroupFilter]);
+
+  // Small helpers used in a few places below — set the parent doc's groupId
+  // after createAndLinkParentAccount (foundation util doesn't propagate it).
+  const ensureParentGroupId = async (parentUsername: string, fallbackGroupId: string) => {
+    try {
+      const q = query(collection(db, 'users'), where('username', '==', parentUsername));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        await updateDoc(doc(db, 'users', snap.docs[0].id), { groupId: fallbackGroupId });
+      }
+    } catch (e) {
+      console.warn('ensureParentGroupId failed:', e);
+    }
+  };
+
+  // Check whether a username is already taken in ANY group (client-side guard
+  // before the Auth createUser call).
+  const isUsernameTaken = async (usernameToCheck: string): Promise<boolean> => {
+    try {
+      const q = query(collection(db, 'users'), where('username', '==', usernameToCheck));
+      const snap = await getDocs(q);
+      return !snap.empty;
+    } catch (e) {
+      console.warn('isUsernameTaken lookup failed:', e);
+      return false;
+    }
+  };
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,13 +182,32 @@ export const ManageUsers = () => {
     setSuccessMsg('');
     setLoading(true);
 
-    const email = `${username.trim()}@deacons-app.local`;
+    // Client-side username uniqueness check across ALL groups (requirement #5).
+    // We surface a clear Arabic message before attempting Auth creation.
+    const cleanUsername = username.trim();
+    if (cleanUsername) {
+      try {
+        const taken = await isUsernameTaken(cleanUsername);
+        if (taken) {
+          setError(`اسم المستخدم "${cleanUsername}" مستخدم بالفعل في مجموعة أخرى. يرجى اختيار اسم مستخدم مختلف.`);
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Soft-fail: Auth layer will still catch duplicates via auth/email-already-in-use.
+      }
+    }
+
+    const email = `${cleanUsername}@deacons-app.local`;
+    const targetGroupId = activeGroupId || DEFAULT_GROUP_ID;
 
     try {
+      // Create Auth user FIRST. If this fails (e.g. email-already-in-use),
+      // we MUST NOT create the Firestore user doc — see requirement #5.
       const authUser = await createAuthUser(email, password);
 
       await setDoc(doc(db, 'users', authUser.uid), {
-        username: username.trim(),
+        username: cleanUsername,
         role,
         fullName: fullName.trim(),
         createdAt: new Date().toISOString(),
@@ -106,21 +223,27 @@ export const ManageUsers = () => {
         teamId: '',
         assignedAssistantId: '',
         parentOfDeaconId: role === 'parent' ? selectedParentOfDeaconId : '',
-        tempPassword: password
+        tempPassword: password,
+        groupId: targetGroupId
       });
 
-      // If adding a deacon, auto-create their parent account right away
+      // If adding a deacon, auto-create their parent account right away.
+      // The parent must belong to the SAME group as the deacon.
       if (role === 'deacon') {
         try {
           const newDeaconData: UserData = {
             id: authUser.uid,
-            username: username.trim(),
+            username: cleanUsername,
             role: 'deacon',
             fullName: fullName.trim(),
             createdAt: new Date().toISOString(),
-            tempPassword: password
+            tempPassword: password,
+            groupId: targetGroupId
           };
-          await createAndLinkParentAccount(newDeaconData, users);
+          const parentRes = await createAndLinkParentAccount(newDeaconData, users);
+          // parentGenerator.ts is a foundation file (no groupId on the doc),
+          // so we patch the parent doc with the active group id after creation.
+          await ensureParentGroupId(parentRes.parentUsername, targetGroupId);
         } catch (pErr) {
           console.warn('Auto parent creation notice:', pErr);
         }
@@ -136,9 +259,11 @@ export const ManageUsers = () => {
     } catch (err: any) {
       console.error(err);
       if (err.code === 'auth/email-already-in-use') {
-        setError('اسم المستخدم هذا مسجل بالفعل');
+        setError('اسم المستخدم هذا مسجل بالفعل في نظام المصادقة');
       } else if (err.code === 'auth/weak-password') {
         setError('كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل');
+      } else if (err.code === 'auth/invalid-email') {
+        setError('صيغة اسم المستخدم غير صالحة — استخدم حروف إنجليزية وأرقام فقط');
       } else {
         setError(err.message || 'حدث خطأ أثناء إضافة المستخدم');
       }
@@ -193,6 +318,11 @@ export const ManageUsers = () => {
     for (const deacon of deacons) {
       try {
         const res = await createAndLinkParentAccount(deacon, users);
+        // Patch the parent doc's groupId — parentGenerator.ts is a foundation
+        // util and doesn't set groupId. Inherit from the deacon (or fall back
+        // to the active group) so the parent stays scoped to its group.
+        const parentGroupId = deacon.groupId || activeGroupId || DEFAULT_GROUP_ID;
+        await ensureParentGroupId(res.parentUsername, parentGroupId);
         results.push(res);
       } catch (err: any) {
         results.push({
@@ -282,28 +412,51 @@ export const ManageUsers = () => {
     setImporting(true);
     setImportProgress({ current: 0, total: parsedRows.length });
     const logs: string[] = [];
+    const targetGroupId = activeGroupId || DEFAULT_GROUP_ID;
 
     for (let i = 0; i < parsedRows.length; i++) {
       const row = parsedRows[i];
       const email = `${row.username}@deacons-app.local`;
 
       try {
+        // Requirement #5: client-side username uniqueness check across all
+        // groups before touching Auth — prevents silent doc-overwrite bugs.
+        const taken = await isUsernameTaken(row.username);
+        if (taken) {
+          logs.push(`⚠️ ${row.fullName} (@${row.username}): اسم المستخدم مسجل بالفعل، تم التخطي.`);
+          setImportProgress({ current: i + 1, total: parsedRows.length });
+          setImportLogs([...logs]);
+          continue;
+        }
+
+        // Create Auth user. If createAuthUser fails, we MUST NOT create the
+        // Firestore user doc (requirement #5). Previously the code silently
+        // synthesised a fake uid (`uid_<username>`) and merged a doc, which
+        // left orphan Firestore records with no matching Auth identity.
         let uid = '';
         try {
           const authUser = await createAuthUser(email, row.password);
           uid = authUser.uid;
         } catch (authErr: any) {
           if (authErr.code === 'auth/email-already-in-use') {
-            // Already created, we will update doc or create doc with email prefix
-            uid = `uid_${row.username.replace(/[^a-zA-Z0-9]/g, '_')}`;
-            logs.push(`⚠️ ${row.fullName}: الحساب مسجل بالفعل مسبقاً، جاري تحديث بياناته.`);
-          } else {
-            throw authErr;
+            logs.push(`⚠️ ${row.fullName} (@${row.username}): الحساب مسجل بالفعل في نظام المصادقة، تم التخطي.`);
+            setImportProgress({ current: i + 1, total: parsedRows.length });
+            setImportLogs([...logs]);
+            continue;
           }
+          throw authErr;
         }
 
-        // Save in Firestore
-        const deaconDocId = uid || `uid_${row.username}`;
+        if (!uid) {
+          // Defensive guard: never write the Firestore doc without a valid uid.
+          logs.push(`❌ ${row.fullName} (@${row.username}): فشل إنشاء هوية المصادقة، تم التخطي.`);
+          setImportProgress({ current: i + 1, total: parsedRows.length });
+          setImportLogs([...logs]);
+          continue;
+        }
+
+        // Save in Firestore (with groupId set to the active group)
+        const deaconDocId = uid;
         const newDeaconDoc: any = {
           fullName: row.fullName,
           username: row.username,
@@ -321,13 +474,15 @@ export const ManageUsers = () => {
           areaId: '',
           teamId: '',
           assignedAssistantId: '',
+          groupId: targetGroupId,
           createdAt: new Date().toISOString()
         };
 
         await setDoc(doc(db, 'users', deaconDocId), newDeaconDoc, { merge: true });
         logs.push(`✅ ${row.fullName} (@${row.username}) -> تم إنشاء حساب الشماس`);
 
-        // Automatically create and link parent account if enabled
+        // Automatically create and link parent account if enabled.
+        // Parent inherits the deacon's groupId (== active group on import).
         if (autoCreateParentsOnImport) {
           try {
             const deaconObj: UserData = {
@@ -335,6 +490,7 @@ export const ManageUsers = () => {
               ...newDeaconDoc
             };
             const parentRes = await createAndLinkParentAccount(deaconObj, users);
+            await ensureParentGroupId(parentRes.parentUsername, targetGroupId);
             logs.push(`   👨‍👦 ${parentRes.message} (@${parentRes.parentUsername})`);
           } catch (pErr: any) {
             logs.push(`   ⚠️ تعذر إنشاء حساب ولي الأمر: ${pErr.message}`);
@@ -350,7 +506,7 @@ export const ManageUsers = () => {
 
     setImporting(false);
     setImportFinished(true);
-    setSuccessMsg(`تم الانتهاء من إنشاء ${parsedRows.length} حساب في Firebase بنجاح!`);
+    setSuccessMsg(`تم الانتهاء من معالجة ${parsedRows.length} صف من ملف الإكسيل`);
   };
 
   // Copy Generated Passwords to Clipboard
@@ -614,30 +770,72 @@ export const ManageUsers = () => {
 
       {/* Filter and Search Bar */}
       {users.length > 0 && (
-        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex flex-col md:flex-row items-center gap-3">
-          <div className="relative flex-1 w-full">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              placeholder="بحث بالاسم، اسم المستخدم، الهاتف، العنوان..."
-              className="w-full pl-4 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-blue-500"
-            />
-            <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-3" />
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex flex-col gap-3">
+          <div className="flex flex-col md:flex-row items-center gap-3">
+            <div className="relative flex-1 w-full">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="بحث بالاسم، اسم المستخدم، الهاتف، العنوان..."
+                className="w-full pl-4 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-blue-500"
+              />
+              <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-3" />
+            </div>
+
+            <div className="flex items-center gap-2 w-full md:w-auto">
+              <select
+                value={roleFilter}
+                onChange={e => setRoleFilter(e.target.value)}
+                className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-500"
+              >
+                <option value="all">كل الأدوار</option>
+                <option value="deacon">الشمامسة فقط</option>
+                <option value="assistant">الخُدام</option>
+                <option value="parent">أولياء الأمور</option>
+                <option value="admin">المدراء (Admins)</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
-            <select
-              value={roleFilter}
-              onChange={e => setRoleFilter(e.target.value)}
-              className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-500"
-            >
-              <option value="all">كل الأدوار</option>
-              <option value="deacon">الشمامسة فقط</option>
-              <option value="assistant">الخُدام</option>
-              <option value="parent">أولياء الأمور</option>
-              <option value="admin">المدراء (Admins)</option>
-            </select>
+          {/* Group filter row — admins can pick "كل المجموعات" or a specific group,
+              assistants only see the active group (no cross-group access). */}
+          <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              المجموعة:
+            </div>
+            {isAdmin ? (
+              <select
+                value={selectedGroupFilter}
+                onChange={e => setSelectedGroupFilter(e.target.value)}
+                className="px-3 py-2 bg-purple-50 border border-purple-200 rounded-xl text-xs font-bold text-purple-800 focus:outline-none focus:border-purple-500"
+              >
+                <option value="active">
+                  {activeGroup?.name || groupNameById.get(activeGroupId) || 'المجموعة النشطة'}
+                </option>
+                <option value="all">كل المجموعات</option>
+                {groups
+                  .filter(g => g.id !== activeGroupId)
+                  .map(g => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+              </select>
+            ) : (
+              <span className="px-3 py-2 bg-purple-50 border border-purple-200 rounded-xl text-xs font-bold text-purple-800">
+                {activeGroup?.name || groupNameById.get(activeGroupId) || 'المجموعة النشطة'}
+              </span>
+            )}
+
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer mr-auto">
+              <input
+                type="checkbox"
+                checked={showAllAdmins}
+                onChange={e => setShowAllAdmins(e.target.checked)}
+                className="w-4 h-4 text-purple-600 rounded focus:ring-purple-500 cursor-pointer"
+              />
+              إظهار المدراء من كل المجموعات
+            </label>
           </div>
         </div>
       )}
@@ -657,6 +855,18 @@ export const ManageUsers = () => {
             ? users.find(d => d.id === u.parentOfDeaconId)
             : null;
 
+          // Resolve the group names this user belongs to:
+          //  - admins may manage multiple groups (adminOfGroupIds)
+          //  - everyone else has exactly one groupId
+          const userGroupIds: string[] = u.role === 'admin' && u.adminOfGroupIds && u.adminOfGroupIds.length > 0
+            ? u.adminOfGroupIds
+            : (u.groupId ? [u.groupId] : []);
+          const userGroupNames = userGroupIds
+            .map(gid => groupNameById.get(gid) || (gid === DEFAULT_GROUP_ID ? 'الخورس الرئيسي' : null))
+            .filter((n): n is string => Boolean(n));
+
+          const isPasswordRevealed = revealedPasswordIds.has(u.id);
+
           return (
             <div key={u.id} className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-between hover:border-slate-200 transition-colors">
               <div>
@@ -669,14 +879,66 @@ export const ManageUsers = () => {
                         <User className="w-6 h-6 text-slate-400" />
                       </div>
                     )}
-                    <div>
+                    <div className="min-w-0">
                       <h4 className="font-bold text-slate-800 text-sm leading-tight">{u.fullName}</h4>
-                      <p className="text-xs text-slate-500 mt-0.5" dir="ltr">@{u.username}</p>
+                      <div className="flex items-center gap-1 mt-0.5">
+                        <span className="text-xs text-slate-500 font-mono truncate" dir="ltr">@{u.username}</span>
+                        <button
+                          type="button"
+                          title="نسخ اسم المستخدم"
+                          onClick={() => {
+                            navigator.clipboard.writeText(u.username || '');
+                            setCopiedUsernameId(u.id);
+                            setTimeout(() => setCopiedUsernameId(prev => prev === u.id ? null : prev), 2000);
+                          }}
+                          className="text-slate-300 hover:text-blue-600 transition-colors p-0.5"
+                        >
+                          {copiedUsernameId === u.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${getRoleColor(u.role)}`}>
                     {getRoleName(u.role)}
                   </span>
+                </div>
+
+                {/* Credentials box — explicit requirement #5:
+                    admin must see username + password for every account. */}
+                <div className="mb-3 p-2.5 bg-amber-50/60 border border-amber-200/70 rounded-2xl space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-amber-800 shrink-0">كلمة المرور:</span>
+                    <span className="text-[11px] text-amber-900 font-mono truncate flex-1" dir="ltr">
+                      {isPasswordRevealed ? (u.tempPassword || '— غير محدد —') : '••••••'}
+                    </span>
+                    <button
+                      type="button"
+                      title={isPasswordRevealed ? 'إخفاء' : 'إظهار'}
+                      onClick={() => {
+                        setRevealedPasswordIds(prev => {
+                          const next = new Set(prev);
+                          if (next.has(u.id)) next.delete(u.id);
+                          else next.add(u.id);
+                          return next;
+                        });
+                      }}
+                      className="text-amber-600 hover:text-amber-800 transition-colors p-0.5"
+                    >
+                      {isPasswordRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      title="نسخ كلمة المرور"
+                      onClick={() => {
+                        navigator.clipboard.writeText(u.tempPassword || '');
+                        setCopiedPasswordId(u.id);
+                        setTimeout(() => setCopiedPasswordId(prev => prev === u.id ? null : prev), 2000);
+                      }}
+                      className="text-amber-600 hover:text-amber-800 transition-colors p-0.5"
+                    >
+                      {copiedPasswordId === u.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5 text-xs text-slate-600 bg-slate-50 p-3 rounded-2xl mb-3">
@@ -695,6 +957,8 @@ export const ManageUsers = () => {
                           onClick={async () => {
                             try {
                               const res = await createAndLinkParentAccount(u, users);
+                              const parentGroupId = u.groupId || activeGroupId || DEFAULT_GROUP_ID;
+                              await ensureParentGroupId(res.parentUsername, parentGroupId);
                               setSuccessMsg(res.message);
                             } catch (e: any) {
                               setError(e.message);
@@ -739,6 +1003,16 @@ export const ManageUsers = () => {
                     <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60 font-medium">
                       {userArea && <span className="bg-orange-100 text-orange-800 px-2 py-0.5 rounded-md text-[10px]">المنطقة: {userArea}</span>}
                       {userTeam && <span className="bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-md text-[10px]">الفريق: {userTeam}</span>}
+                    </div>
+                  )}
+                  {userGroupNames.length > 0 && (
+                    <div className="flex items-start gap-1.5 flex-wrap pt-1 border-t border-slate-200/60">
+                      <span className="text-[10px] text-slate-500 mt-0.5 shrink-0">المجموعة:</span>
+                      {userGroupNames.map((gname, i) => (
+                        <span key={i} className="bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded-md text-[10px] font-bold">
+                          {gname}
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>

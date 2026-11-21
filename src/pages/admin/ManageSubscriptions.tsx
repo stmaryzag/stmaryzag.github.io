@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, where, getDocs, setDoc, doc, deleteDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, getDocs, setDoc, doc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useGroup } from '../../contexts/GroupContext';
+import * as XLSX from 'xlsx';
 import { 
   CreditCard, CheckCircle2, XCircle, Search, Filter, 
   Download, Calendar, Users, DollarSign, Check, X, 
   AlertCircle, ShieldCheck, ChevronRight, ChevronLeft, ArrowUpDown,
-  Sparkles, Settings, Save, Loader2
+  Sparkles, Settings, Save, Loader2, FileSpreadsheet
 } from 'lucide-react';
 import { UserData, SubscriptionRecord } from '../../types';
 import { sendSubscriptionNotification } from '../../utils/notificationHelper';
@@ -20,9 +22,15 @@ const MONTH_NAMES_AR = [
 
 export const ManageSubscriptions = () => {
   const { userData } = useAuth();
+  const { activeGroupId, activeGroup, refreshGroup } = useGroup();
   const now = new Date();
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
+
+  // Group-scoped amount & points (fallback to system settings, then to 30 / 300).
+  // We PREFER the active Group's settings over the legacy global system_settings.
+  const groupAmount: number = (activeGroup?.settings as any)?.monthlySubscriptionAmount ?? 30;
+  const groupPoints: number = (activeGroup?.settings as any)?.subscriptionPoints ?? 300;
 
   const [deacons, setDeacons] = useState<UserData[]>([]);
   const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionRecord>>({});
@@ -51,23 +59,35 @@ export const ManageSubscriptions = () => {
     return () => unsubSettings();
   }, []);
 
-  // Fetch Deacons
+  // Fetch Deacons — scoped to the active group so cross-group data never leaks.
   useEffect(() => {
-    const qDeacons = query(collection(db, 'users'), where('role', '==', 'deacon'));
+    const qDeacons = query(
+      collection(db, 'users'),
+      where('role', '==', 'deacon'),
+      where('groupId', '==', activeGroupId)
+    );
     const unsub = onSnapshot(qDeacons, (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
       // Sort alphabetically by full name
       list.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'ar'));
       setDeacons(list);
       setLoading(false);
+    }, (err) => {
+      console.error('ManageSubscriptions deacons listener error:', err);
+      setErrorMsg('تعذر تحميل قائمة الشمامسة: ' + (err?.message || 'خطأ غير معروف'));
+      setLoading(false);
     });
 
     return () => unsub();
-  }, []);
+  }, [activeGroupId]);
 
-  // Fetch Subscriptions for current selected month
+  // Fetch Subscriptions for current selected month — also scoped to active group.
   useEffect(() => {
-    const qSubs = query(collection(db, 'subscriptions'), where('monthKey', '==', currentMonthKey));
+    const qSubs = query(
+      collection(db, 'subscriptions'),
+      where('monthKey', '==', currentMonthKey),
+      where('groupId', '==', activeGroupId)
+    );
     const unsub = onSnapshot(qSubs, (snap) => {
       const subMap: Record<string, SubscriptionRecord> = {};
       snap.docs.forEach(docSnap => {
@@ -75,34 +95,48 @@ export const ManageSubscriptions = () => {
         subMap[data.deaconId] = { ...data, id: docSnap.id };
       });
       setSubscriptions(subMap);
+    }, (err) => {
+      console.error('ManageSubscriptions subscriptions listener error:', err);
+      setErrorMsg('تعذر تحميل سجلات الاشتراك: ' + (err?.message || 'خطأ غير معروف'));
     });
 
     return () => unsub();
-  }, [currentMonthKey]);
+  }, [currentMonthKey, activeGroupId]);
 
-  // Handle saving new points configuration
+  // Handle saving new points configuration — writes to the active Group's
+  // settings.subscriptionPoints so each خورس can configure its own reward.
+  // (We still mirror to system_settings for backward-compat / legacy readers.)
   const handleSavePointsSetting = async (pointsValue: number) => {
     if (isNaN(pointsValue) || pointsValue < 0) {
-      alert('يرجى إدخال عدد نقاط صحيح وموجب.');
+      setErrorMsg('يرجى إدخال عدد نقاط صحيح وموجب.');
       return;
     }
     setSavingPointsSetting(true);
     setSettingSavedMsg('');
+    setErrorMsg('');
     try {
+      // Persist to the active group's settings doc.
+      if (activeGroupId) {
+        await updateDoc(doc(db, 'groups', activeGroupId), {
+          'settings.subscriptionPoints': pointsValue,
+        });
+      }
+      // Mirror to legacy global settings for backward compatibility.
       await updateSystemSettings({ subscriptionPoints: pointsValue }, userData?.id);
       setSubscriptionPoints(pointsValue);
       setCustomPointsInput(String(pointsValue));
-      setSettingSavedMsg(`تم حفظ نقاط الاشتراك (${pointsValue} نقطة) بنجاح ✨`);
+      setSettingSavedMsg(`تم حفظ نقاط الاشتراك (${pointsValue} نقطة) لخورس «${activeGroup?.name || activeGroupId}» ✨`);
       setTimeout(() => setSettingSavedMsg(''), 3000);
+      await refreshGroup();
     } catch (err: any) {
       console.error(err);
-      alert('تعذر حفظ الإعدادات: ' + err.message);
+      setErrorMsg('تعذر حفظ الإعدادات: ' + (err?.message || 'خطأ غير معروف'));
     } finally {
       setSavingPointsSetting(false);
     }
   };
 
-  // Toggle or Record Payment of 30 EGP + Award configured points
+  // Toggle or Record Payment — uses the GROUP-scoped amount & points.
   const togglePayment = async (deacon: UserData) => {
     if (!deacon?.id) return;
     const isCurrentlyPaid = !!subscriptions[deacon.id]?.paid;
@@ -123,43 +157,51 @@ export const ManageSubscriptions = () => {
         await setDoc(doc(db, 'subscriptions', subDocId), {
           deaconId: deacon.id,
           deaconName: deaconNameStr,
+          groupId: activeGroupId,
           monthKey: currentMonthKey,
           year: Number(selectedYear),
           month: Number(selectedMonth),
-          amount: 30,
+          amount: groupAmount,
           paid: false,
           updatedAt: new Date().toISOString(),
           recordedBy: recorderId,
           recordedByName: recorderName
         }, { merge: true });
 
-        // Remove awarded points
-        await deleteDoc(doc(db, 'points_log', subPointsDocId)).catch(() => {});
+        // Remove awarded points — surface failures instead of silently swallowing.
+        try {
+          await deleteDoc(doc(db, 'points_log', subPointsDocId));
+        } catch (e: any) {
+          console.warn('Failed to delete points_log entry:', e);
+          setErrorMsg('تحذير: تعذر حذف سجل النقاط المرتبط — تحقق من قاعدة البيانات.');
+        }
 
         setSuccessMsg(`تم إلغاء تسجيل اشتراك شهر ${selectedMonth} للشماس ${deaconNameStr} وخصم النقاط المرتبطة`);
       } else {
-        // Mark as paid 30 EGP
+        // Mark as paid using the GROUP-scoped amount (default 30 EGP).
         await setDoc(doc(db, 'subscriptions', subDocId), {
           deaconId: deacon.id,
           deaconName: deaconNameStr,
+          groupId: activeGroupId,
           monthKey: currentMonthKey,
           year: Number(selectedYear),
           month: Number(selectedMonth),
-          amount: 30,
+          amount: groupAmount,
           paid: true,
           paidAt: new Date().toISOString(),
           recordedBy: recorderId,
           recordedByName: recorderName
         }, { merge: true });
 
-        // Add configured points to points_log
+        // Add configured points to points_log (group-scoped).
         await setDoc(doc(db, 'points_log', subPointsDocId), {
           deaconId: deacon.id,
           reason: `سداد اشتراك خورس الشمامسة الشهري (${monthNameAr} ${selectedYear})`,
-          points: subscriptionPoints,
+          points: groupPoints,
           date: new Date().toISOString(),
           addedBy: recorderId,
           monthKey: currentMonthKey,
+          groupId: activeGroupId,
           isSubscription: true
         });
 
@@ -168,11 +210,11 @@ export const ManageSubscriptions = () => {
           deacon.id,
           `${monthNameAr} ${selectedYear}`,
           recorderName,
-          subscriptionPoints,
-          30
+          groupPoints,
+          groupAmount
         );
 
-        setSuccessMsg(`تم تسجيل دفع اشتراك ${monthNameAr} (30 ج) وإضافة +${subscriptionPoints} نقطة لـ ${deaconNameStr} بنجاح ✅`);
+        setSuccessMsg(`تم تسجيل دفع اشتراك ${monthNameAr} (${groupAmount} ج) وإضافة +${groupPoints} نقطة لـ ${deaconNameStr} بنجاح ✅`);
       }
 
       setTimeout(() => setSuccessMsg(''), 3500);
@@ -203,11 +245,12 @@ export const ManageSubscriptions = () => {
     }
   };
 
-  // Statistics calculation
+  // Statistics calculation — driven by the GROUP-scoped amount.
   const totalDeacons = deacons.length;
   const paidCount = deacons.filter(d => subscriptions[d.id]?.paid).length;
   const unpaidCount = totalDeacons - paidCount;
-  const totalCollectedAmount = paidCount * 30;
+  const totalCollectedAmount = paidCount * groupAmount;
+  const expectedTotalAmount = totalDeacons * groupAmount;
   const percentage = totalDeacons > 0 ? Math.round((paidCount / totalDeacons) * 100) : 0;
 
   // Filtered deacons
@@ -226,17 +269,17 @@ export const ManageSubscriptions = () => {
     return true;
   });
 
-  // Export Subscription List to CSV
+  // Export Subscription List to CSV — uses the GROUP-scoped amount.
   const handleExportCSV = () => {
-    const header = "م,اسم الشماس,اسم الدخول,رقم الهاتف,هاتف الوالد,حالة اشتراك الشهر,المبلغ المسدد,تاريخ السداد,مسجل الدفع\n";
+    const header = `م,اسم الشماس,اسم الدخول,رقم الهاتف,هاتف الوالد,حالة اشتراك الشهر,المبلغ المسدد,تاريخ السداد,مسجل الدفع\n`;
     const rows = deacons.map((d, index) => {
       const sub = subscriptions[d.id];
       const isPaid = !!sub?.paid;
-      const statusText = isPaid ? "تم الدفع (30 ج)" : "غير مدفوع";
+      const statusText = isPaid ? `تم الدفع (${groupAmount} ج)` : "غير مدفوع";
       const paidDate = sub?.paidAt ? new Date(sub.paidAt).toLocaleDateString('ar-EG') : "-";
       const recordedBy = sub?.recordedByName || "-";
 
-      return `"${index + 1}","${d.fullName}","${d.username}","${d.ownPhone || ''}","${d.parentPhone || d.dadPhone || ''}","${statusText}","${isPaid ? 30 : 0}","${paidDate}","${recordedBy}"`;
+      return `"${index + 1}","${d.fullName}","${d.username}","${d.ownPhone || ''}","${d.parentPhone || d.dadPhone || ''}","${statusText}","${isPaid ? groupAmount : 0}","${paidDate}","${recordedBy}"`;
     }).join("\n");
 
     const blob = new Blob(["\uFEFF" + header + rows], { type: "text/csv;charset=utf-8;" });
@@ -247,6 +290,46 @@ export const ManageSubscriptions = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  // Export current month's subscription records to Excel (.xlsx) using the
+  // `xlsx` package. Each row = one deacon, columns include name/phone/status.
+  const handleExportExcel = () => {
+    if (deacons.length === 0) {
+      setErrorMsg('لا يوجد شمامسة لتصدير بياناتهم في هذا الشهر.');
+      return;
+    }
+    setErrorMsg('');
+    try {
+      const rows = deacons.map((d, index) => {
+        const sub = subscriptions[d.id];
+        const isPaid = !!sub?.paid;
+        const paidDate = sub?.paidAt ? new Date(sub.paidAt).toLocaleDateString('ar-EG') : '-';
+        const recordedBy = sub?.recordedByName || '-';
+        return {
+          'م': index + 1,
+          'اسم الشماس': d.fullName || '',
+          'اسم الدخول': d.username || '',
+          'رقم الهاتف': d.ownPhone || d.parentPhone || d.dadPhone || '',
+          'هاتف الوالد': d.parentPhone || d.dadPhone || '',
+          [`حالة اشتراك الشهر (${groupAmount} ج)`]: isPaid ? 'تم الدفع' : 'غير مدفوع',
+          'المبلغ المسدد': isPaid ? groupAmount : 0,
+          'تاريخ السداد': paidDate,
+          'مسجل الدفع': recordedBy,
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      // Make the sheet RTL-friendly & widen key columns.
+      ws['!cols'] = [{ wch: 5 }, { wch: 25 }, { wch: 18 }, { wch: 15 }, { wch: 15 }, { wch: 22 }, { wch: 12 }, { wch: 14 }, { wch: 18 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, `اشتراكات ${currentMonthKey}`);
+      const groupName = (activeGroup?.name || activeGroupId || '').replace(/[\\/\[\]*?:]/g, '_');
+      XLSX.writeFile(wb, `كشف_اشتراكات_${groupName}_${currentMonthKey}.xlsx`);
+    } catch (err: any) {
+      console.error('Excel export failed:', err);
+      setErrorMsg('تعذر تصدير ملف Excel: ' + (err?.message || 'خطأ غير معروف'));
+    }
   };
 
   return (
@@ -261,21 +344,34 @@ export const ManageSubscriptions = () => {
             <div>
               <div className="flex items-center gap-2 flex-wrap mb-1">
                 <span className="inline-block px-3 py-0.5 bg-emerald-500/30 text-emerald-200 text-xs font-bold rounded-full">
-                  الاشتراك الشهري: 30 جنيه
+                  الاشتراك الشهري: {groupAmount} جنيه
                 </span>
                 <span className="inline-flex items-center gap-1 px-3 py-0.5 bg-amber-400/20 text-amber-200 text-xs font-bold rounded-full border border-amber-300/30">
                   <Sparkles className="w-3.5 h-3.5" />
-                  مكافأة السداد: +{subscriptionPoints} نقطة
+                  مكافأة السداد: +{groupPoints} نقطة
                 </span>
+                {activeGroup?.name && (
+                  <span className="inline-block px-3 py-0.5 bg-white/10 text-white/90 text-[10px] font-bold rounded-full border border-white/20">
+                    خورس: {activeGroup.name}
+                  </span>
+                )}
               </div>
               <h2 className="text-xl md:text-2xl font-extrabold">إدارة ومتابعة الاشتراكات الشهرية</h2>
               <p className="text-xs text-emerald-100/80 mt-0.5">
-                تسجيل السداد، منح نقاط التشجيع (+{subscriptionPoints} pt)، وإتاحة الرؤية اللحظية لولي الأمر والشماس
+                تسجيل السداد، منح نقاط التشجيع (+{groupPoints} pt)، وإتاحة الرؤية اللحظية لولي الأمر والشماس
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={handleExportExcel}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-sm"
+              title="تصدير إلى ملف Excel"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              تصدير Excel
+            </button>
             <button
               onClick={handleExportCSV}
               className="px-4 py-2.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold flex items-center gap-2 backdrop-blur-md transition-all border border-white/20"
@@ -299,11 +395,12 @@ export const ManageSubscriptions = () => {
                 <div className="flex items-center gap-2">
                   <h3 className="font-extrabold text-slate-800 text-sm">مكافأة نقاط سداد الاشتراك الشهري</h3>
                   <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[11px] font-bold rounded-full">
-                    الحالي: {subscriptionPoints} نقطة
+                    الحالي: {groupPoints} نقطة
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                  تُضاف هذه النقاط تلقائياً لرصيد الشماس فور تسجيل دفع اشتراك الـ 30ج، وتُخصم تلقائياً إذا تم إلغاء التسجيل.
+                  تُضاف هذه النقاط تلقائياً لرصيد الشماس فور تسجيل دفع اشتراك الـ {groupAmount}ج، وتُخصم تلقائياً إذا تم إلغاء التسجيل.
+                  {activeGroup?.name && <span className="font-bold text-slate-700"> يُطبَّق على خورس «{activeGroup.name}».</span>}
                 </p>
               </div>
             </div>
@@ -344,7 +441,7 @@ export const ManageSubscriptions = () => {
                       handleSavePointsSetting(val);
                     }}
                     className={`px-2.5 py-1.5 text-[11px] font-bold rounded-xl transition-all border ${
-                      subscriptionPoints === val
+                      groupPoints === val
                         ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
@@ -428,7 +525,7 @@ export const ManageSubscriptions = () => {
 
         <div className="bg-white p-4.5 rounded-3xl shadow-sm border border-slate-100">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-emerald-600">المسددين للـ 30ج</span>
+            <span className="text-xs font-bold text-emerald-600">المسددين للـ {groupAmount}ج</span>
             <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
               <CheckCircle2 className="w-4 h-4" />
             </div>
@@ -456,7 +553,7 @@ export const ManageSubscriptions = () => {
             </div>
           </div>
           <p className="text-2xl font-black text-slate-800">{totalCollectedAmount} <span className="text-xs font-bold text-slate-500">ج.م</span></p>
-          <span className="text-[10px] text-slate-400">من أصل {totalDeacons * 30} ج.م</span>
+          <span className="text-[10px] text-slate-400">من أصل {expectedTotalAmount} ج.م</span>
         </div>
       </div>
 
@@ -532,7 +629,7 @@ export const ManageSubscriptions = () => {
                 <th className="p-4 font-bold">#</th>
                 <th className="p-4 font-bold">الشماس</th>
                 <th className="p-4 font-bold">الهاتف</th>
-                <th className="p-4 font-bold text-center">حالة الاشتراك (30 ج)</th>
+                <th className="p-4 font-bold text-center">حالة الاشتراك ({groupAmount} ج)</th>
                 <th className="p-4 font-bold text-center">تاريخ السداد والمُسجل</th>
                 <th className="p-4 font-bold text-center">إجراء السداد</th>
               </tr>
@@ -576,12 +673,12 @@ export const ManageSubscriptions = () => {
                       {isPaid ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-800 font-bold rounded-full text-xs border border-emerald-200">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          تم السداد (30 ج)
+                          تم السداد ({groupAmount} ج)
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-100 text-rose-800 font-bold rounded-full text-xs border border-rose-200">
                           <XCircle className="w-3.5 h-3.5 text-rose-600" />
-                          غير مسدد (30 ج)
+                          غير مسدد ({groupAmount} ج)
                         </span>
                       )}
                     </td>
@@ -617,7 +714,7 @@ export const ManageSubscriptions = () => {
                           </>
                         ) : (
                           <>
-                            <Check className="w-3.5 h-3.5" /> تسجيل دفع 30 ج
+                            <Check className="w-3.5 h-3.5" /> تسجيل دفع {groupAmount} ج
                           </>
                         )}
                       </button>

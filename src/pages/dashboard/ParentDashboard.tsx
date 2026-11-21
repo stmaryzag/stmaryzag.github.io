@@ -5,7 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { 
   Star, History, Trophy, User, CreditCard, CheckCircle2, 
   AlertCircle, Phone, Award, Shield, HeartHandshake, Sparkles,
-  TrendingUp, CalendarCheck, BarChart3
+  TrendingUp, CalendarCheck, BarChart3, Calendar
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -18,7 +18,20 @@ import {
   Legend
 } from 'recharts';
 import clsx from 'clsx';
-import { SubscriptionRecord } from '../../types';
+import { SubscriptionRecord, GroupCompetition, GroupCompetitionParticipant } from '../../types';
+
+interface CompetitionInfo {
+  id: string;
+  name: string;
+  description?: string;
+  startDate?: string;
+  endDate?: string;
+  scoringMode?: 'sum' | 'average_per_deacon';
+  score: number;
+  rank: number | null;
+  totalGroups: number;
+  isParticipating: boolean;
+}
 
 const MONTH_NAMES_AR = [
   'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
@@ -36,6 +49,10 @@ export const ParentDashboard = () => {
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
   const [loadingChild, setLoadingChild] = useState(true);
   const [resolvedDeaconId, setResolvedDeaconId] = useState<string | null>(userData?.parentOfDeaconId || null);
+  // Parent inherits the child's group — used for all subsequent group-scoped filtering.
+  const [childGroupId, setChildGroupId] = useState<string | null>(null);
+  const [competitions, setCompetitions] = useState<CompetitionInfo[]>([]);
+  const [childRankInGroup, setChildRankInGroup] = useState<{ rank: number | null; totalActive: number; totalScore: number }>({ rank: null, totalActive: 0, totalScore: 0 });
   
   const now = new Date();
   const currentMonthNum = now.getMonth() + 1;
@@ -91,18 +108,23 @@ export const ParentDashboard = () => {
     }
 
     setLoadingChild(true);
+    // Reset group-derived state until we re-resolve it from the child's doc.
+    setChildGroupId(null);
 
-    // Fetch Child User Data
+    // Fetch Child User Data — this is where we learn the child's groupId.
     const childRef = doc(db, 'users', resolvedDeaconId);
     getDoc(childRef).then(async snap => {
       if (snap.exists()) {
         const data: any = { id: snap.id, ...snap.data() };
         setChildData(data);
+        setChildGroupId(data.groupId || null);
         
         // Fetch Child's Team Info
         if (data.teamId) {
           getDoc(doc(db, 'teams', data.teamId)).then((docSnap) => {
             if (docSnap.exists()) setTeam({ id: docSnap.id, ...docSnap.data() });
+          }).catch((err) => {
+            console.error('ParentDashboard: team fetch failed:', err);
           });
         }
 
@@ -110,13 +132,19 @@ export const ParentDashboard = () => {
         if (data.assignedAssistantId) {
           getDoc(doc(db, 'users', data.assignedAssistantId)).then((docSnap) => {
             if (docSnap.exists()) setAssistantData({ id: docSnap.id, ...docSnap.data() });
+          }).catch((err) => {
+            console.error('ParentDashboard: assistant fetch failed:', err);
           });
         }
       }
       setLoadingChild(false);
-    }).catch(() => setLoadingChild(false));
+    }).catch((err) => {
+      console.error('ParentDashboard: child fetch failed:', err);
+      setLoadingChild(false);
+    });
 
-    // Fetch Subscription status for current month
+    // Fetch Subscription status for current month (no groupId filter needed —
+    // the doc id is `${deaconId}_${monthKey}` and is unique per deacon).
     const subDocId = `${resolvedDeaconId}_${currentMonthKey}`;
     const unsubSub = onSnapshot(doc(db, 'subscriptions', subDocId), (docSnap) => {
       if (docSnap.exists()) {
@@ -124,29 +152,200 @@ export const ParentDashboard = () => {
       } else {
         setSubscription(null);
       }
-    });
-
-    // Fetch Points Log for Child
-    const qPoints = query(collection(db, 'points_log'), where('deaconId', '==', resolvedDeaconId));
-    const unsubPoints = onSnapshot(qPoints, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      data.sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      setPointsLog(data);
-    });
-
-    // Fetch Attendance records for child
-    const qAttendance = query(collection(db, 'attendance_records'), where('deaconId', '==', resolvedDeaconId));
-    const unsubAttendance = onSnapshot(qAttendance, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setAttendanceRecords(data);
+    }, (err) => {
+      console.error('ParentDashboard: subscription listener failed:', err);
     });
 
     return () => {
       unsubSub();
+    };
+  }, [resolvedDeaconId, currentMonthKey]);
+
+  // -------------------------------------------------------------
+  // Child group-scoped subscriptions: points_log + attendance_records.
+  // We wait for childGroupId to be resolved from the child's doc before
+  // subscribing so we can apply the groupId filter (defence in depth —
+  // prevents any cross-group data leakage even if a doc id is reused).
+  // -------------------------------------------------------------
+  useEffect(() => {
+    if (!resolvedDeaconId || !childGroupId) return;
+
+    // Fetch Points Log for Child (group-scoped).
+    // NOTE: requires a composite index on (deaconId, groupId).
+    const qPoints = query(
+      collection(db, 'points_log'),
+      where('deaconId', '==', resolvedDeaconId),
+      where('groupId', '==', childGroupId)
+    );
+    const unsubPoints = onSnapshot(qPoints, (snapshot) => {
+      const seen = new Set<string>();
+      const data: any[] = [];
+      snapshot.docs.forEach(d => {
+        if (seen.has(d.id)) return; // dedupe — never show the same record twice
+        seen.add(d.id);
+        data.push({ id: d.id, ...d.data() });
+      });
+      data.sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      setPointsLog(data);
+    }, (err) => {
+      console.error('ParentDashboard: points_log listener failed (composite index on deaconId+groupId may be needed):', err);
+      setPointsLog([]);
+    });
+
+    // Fetch Attendance records for child (group-scoped).
+    // NOTE: requires a composite index on (deaconId, groupId).
+    const qAttendance = query(
+      collection(db, 'attendance_records'),
+      where('deaconId', '==', resolvedDeaconId),
+      where('groupId', '==', childGroupId)
+    );
+    const unsubAttendance = onSnapshot(qAttendance, (snapshot) => {
+      const seen = new Set<string>();
+      const data: any[] = [];
+      snapshot.docs.forEach(d => {
+        if (seen.has(d.id)) return; // dedupe
+        seen.add(d.id);
+        data.push({ id: d.id, ...d.data() });
+      });
+      setAttendanceRecords(data);
+    }, (err) => {
+      console.error('ParentDashboard: attendance listener failed (composite index on deaconId+groupId may be needed):', err);
+      setAttendanceRecords([]);
+    });
+
+    return () => {
       unsubPoints();
       unsubAttendance();
     };
-  }, [resolvedDeaconId, currentMonthKey]);
+  }, [resolvedDeaconId, childGroupId]);
+
+  // -------------------------------------------------------------
+  // Child's rank in their group for the current month.
+  // Queries all points_log entries in the child's group for the current
+  // month, aggregates by deaconId, and computes the child's position.
+  // -------------------------------------------------------------
+  useEffect(() => {
+    if (!resolvedDeaconId || !childGroupId) {
+      setChildRankInGroup({ rank: null, totalActive: 0, totalScore: 0 });
+      return;
+    }
+
+    // NOTE: requires a composite index on (monthKey, groupId).
+    const qAllPoints = query(
+      collection(db, 'points_log'),
+      where('monthKey', '==', currentMonthKey),
+      where('groupId', '==', childGroupId)
+    );
+
+    const unsub = onSnapshot(qAllPoints, (snap) => {
+      const deaconTotals: Record<string, number> = {};
+      snap.docs.forEach(d => {
+        const data = d.data();
+        if (data.deaconId) {
+          deaconTotals[data.deaconId] = (deaconTotals[data.deaconId] || 0) + (data.points || 0);
+        }
+      });
+      const list = Object.entries(deaconTotals).map(([id, points]) => ({ id, points }));
+      list.sort((a, b) => b.points - a.points);
+      const childScore = deaconTotals[resolvedDeaconId] || 0;
+      const rank = childScore > 0 ? list.findIndex(s => s.id === resolvedDeaconId) + 1 : null;
+      setChildRankInGroup({
+        rank,
+        totalActive: list.length,
+        totalScore: childScore
+      });
+    }, (err) => {
+      console.error('ParentDashboard: rank listener failed (composite index on monthKey+groupId may be needed):', err);
+      setChildRankInGroup({ rank: null, totalActive: 0, totalScore: 0 });
+    });
+
+    return () => unsub();
+  }, [resolvedDeaconId, childGroupId, currentMonthKey]);
+
+  // -------------------------------------------------------------
+  // Inter-Group Competitions: read-only listing for the parent.
+  // Shows the parent how their child's group is doing in any active
+  // competition. Parents cannot create or modify competitions.
+  // -------------------------------------------------------------
+  useEffect(() => {
+    if (!childGroupId) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+
+    const qCompetitions = query(
+      collection(db, 'group_competitions'),
+      where('active', '==', true)
+    );
+
+    const unsub = onSnapshot(qCompetitions, async (snap) => {
+      // Client-side filter:
+      //   - endDate >= today  (still ongoing)
+      //   - participatingGroupIds is empty (open to all groups) OR includes the child's groupId
+      const activeComps = snap.docs
+        .map(d => ({ id: d.id, ...(d.data() as any) }) as GroupCompetition & { id: string })
+        .filter((c) => {
+          const end = (c.endDate || '').slice(0, 10);
+          const isOngoing = !end || end >= today;
+          const parts: string[] = Array.isArray(c.participatingGroupIds) ? c.participatingGroupIds : [];
+          const isEligible = parts.length === 0 || parts.includes(childGroupId);
+          return isOngoing && isEligible;
+        });
+
+      if (activeComps.length === 0) {
+        setCompetitions([]);
+        return;
+      }
+
+      const results = await Promise.all(activeComps.map(async (c) => {
+        try {
+          const qParts = query(
+            collection(db, 'group_competition_participants'),
+            where('competitionId', '==', c.id)
+          );
+          const partSnap = await getDocs(qParts);
+          const participants = partSnap.docs.map(d => ({ id: d.id, ...(d.data() as any) })) as Array<GroupCompetitionParticipant & { id: string }>;
+          participants.sort((a, b) => (b.score || 0) - (a.score || 0));
+
+          const myParticipant = participants.find(p => p.groupId === childGroupId);
+          const rank = myParticipant ? participants.findIndex(p => p.groupId === childGroupId) + 1 : null;
+
+          return {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            startDate: c.startDate,
+            endDate: c.endDate,
+            scoringMode: c.scoringMode,
+            score: myParticipant?.score || 0,
+            rank,
+            totalGroups: participants.length,
+            isParticipating: !!myParticipant
+          } as CompetitionInfo;
+        } catch (err) {
+          console.error(`ParentDashboard: failed to fetch participants for competition ${c.id}:`, err);
+          return {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            startDate: c.startDate,
+            endDate: c.endDate,
+            scoringMode: c.scoringMode,
+            score: 0,
+            rank: null,
+            totalGroups: 0,
+            isParticipating: false
+          } as CompetitionInfo;
+        }
+      }));
+
+      setCompetitions(results);
+    }, (err) => {
+      console.error('ParentDashboard: competitions listener failed:', err);
+      setCompetitions([]);
+    });
+
+    return () => unsub();
+  }, [childGroupId]);
 
   // Aggregate monthly activity & attendance data for LineChart
   const attendanceChartData = useMemo(() => {
@@ -410,6 +609,107 @@ export const ParentDashboard = () => {
           <div className="text-left font-mono">
             <span className="text-2xl font-black text-yellow-300">{team.teamMonthlyPoints || 0}</span>
             <span className="text-xs text-purple-200 mr-1">نقطة</span>
+          </div>
+        </div>
+      )}
+
+      {/* 📊 CHILD RANK IN GROUP (current month) */}
+      {childGroupId && (
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+                <BarChart3 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-slate-800 text-sm">ترتيب ابنك في المجموعة</h3>
+                <p className="text-[11px] text-slate-400">
+                  من إجمالي {childRankInGroup.totalActive} شماس نشط في خورسه — شهر {currentMonthName}
+                </p>
+              </div>
+            </div>
+            <div className="text-center shrink-0 bg-gradient-to-br from-indigo-50 to-purple-50 px-4 py-2 rounded-2xl border border-indigo-100">
+              {childRankInGroup.rank ? (
+                <>
+                  <div className="text-2xl font-black text-indigo-600 font-mono leading-none">
+                    #{childRankInGroup.rank}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-bold mt-1">
+                    من {Math.max(childRankInGroup.totalActive, childRankInGroup.rank)} شماس
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-sm font-black text-slate-400 leading-none">غير مُرتّب</div>
+                  <div className="text-[10px] text-slate-400 font-bold mt-1">لا نقاط هذا الشهر بعد</div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100">
+            <span className="text-slate-500 font-bold">نقاط ابنك هذا الشهر:</span>
+            <span className="font-mono font-black text-indigo-700">{childRankInGroup.totalScore} نقطة</span>
+          </div>
+        </div>
+      )}
+
+      {/* 🏆 INTER-GROUP COMPETITIONS (read-only) */}
+      {childGroupId && competitions.length > 0 && (
+        <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="p-2 bg-purple-50 text-purple-600 rounded-xl">
+              <Trophy className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-slate-800 text-sm">المسابقات الجماعية</h3>
+              <p className="text-[11px] text-slate-400">متابعة ترتيب خورس ابنك في المسابقات النشطة بين الخورسات</p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {competitions.map(comp => (
+              <div
+                key={comp.id}
+                className="p-4 rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50/50 to-indigo-50/30"
+              >
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-slate-800 text-sm truncate">{comp.name}</h4>
+                    {comp.description && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{comp.description}</p>
+                    )}
+                    <p className="text-[10px] text-slate-400 mt-1 flex items-center gap-1">
+                      <Calendar className="w-3 h-3" />
+                      تنتهي في: {comp.endDate ? new Date(comp.endDate).toLocaleDateString('ar-EG') : '—'}
+                    </p>
+                  </div>
+                  {comp.isParticipating ? (
+                    <div className="text-center shrink-0 bg-white px-3 py-2 rounded-xl border border-purple-200 shadow-xs">
+                      <div className="text-xl font-black text-purple-600 font-mono leading-none">
+                        {comp.rank ? `#${comp.rank}` : '—'}
+                      </div>
+                      <div className="text-[9px] text-slate-500 font-bold mt-1">
+                        من {comp.totalGroups} خورس
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2 py-1 bg-slate-100 text-slate-500 rounded-lg shrink-0">
+                      غير مشارك
+                    </span>
+                  )}
+                </div>
+                {comp.isParticipating && (
+                  <div className="flex items-center justify-between text-xs pt-2 border-t border-purple-100">
+                    <span className="text-slate-500 font-bold flex items-center gap-1">
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      نقاط خورس ابنك:
+                    </span>
+                    <span className="font-mono font-black text-purple-700">{comp.score} نقطة</span>
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}

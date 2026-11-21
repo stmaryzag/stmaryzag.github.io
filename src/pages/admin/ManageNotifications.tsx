@@ -5,9 +5,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useGroup } from '../../contexts/GroupContext';
 import { 
   Bell, Loader2, Send, Clock, Calendar, CheckCircle2, AlertCircle, 
-  Plus, Trash2, Edit3, Power, Sparkles, RefreshCcw, Check, ToggleLeft, ToggleRight
+  Plus, Trash2, Edit3, Power, Sparkles, RefreshCcw, Check, ToggleLeft, ToggleRight,
+  Eye, Settings, Save
 } from 'lucide-react';
 import { RecurringNotification } from '../../types';
 import { sendOneSignalPush } from '../../utils/onesignal';
@@ -51,7 +53,14 @@ const PRESET_NOTIFICATIONS = [
 
 export const ManageNotifications = () => {
   const { userData } = useAuth();
+  const { activeGroupId, activeGroup, refreshGroup } = useGroup();
   const [activeTab, setActiveTab] = useState<'recurring' | 'scheduled'>('recurring');
+
+  // Per-group "default audience" — applied to newly created recurring notifications.
+  // Stored at groups/{id}.settings.defaultAudience (cast as any because types.ts
+  // is frozen and doesn't expose this field).
+  const [defaultAudience, setDefaultAudience] = useState<'all' | 'deacons' | 'parents'>('all');
+  const [savingDefaultAudience, setSavingDefaultAudience] = useState(false);
 
   // One-time Scheduled State
   const [scheduled, setScheduled] = useState<any[]>([]);
@@ -87,18 +96,31 @@ export const ManageNotifications = () => {
     fetchScheduled();
     fetchRecurring();
     fetchUsers();
-    // Auto-check due notifications silently on page load
+  }, [activeGroupId]);
+
+  // Auto-check due notifications silently on page load (once, not per group switch)
+  useEffect(() => {
     runSilentAutoDispatch();
   }, []);
 
+  // Sync local default-audience state whenever the active group's settings change.
+  useEffect(() => {
+    const aud = (activeGroup?.settings as any)?.defaultAudience;
+    setDefaultAudience(aud === 'deacons' || aud === 'parents' ? aud : 'all');
+  }, [activeGroup]);
+
   const fetchUsers = async () => {
     try {
-      const snap = await getDocs(collection(db, 'users'));
+      // Multi-group: only load users that belong to the active group so the
+      // targeted-audience dropdown and push dispatch never leak across groups.
+      const q = query(collection(db, 'users'), where('groupId', '==', activeGroupId));
+      const snap = await getDocs(q);
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       list.sort((a: any, b: any) => (a.fullName || '').localeCompare(b.fullName || '', 'ar'));
       setAllUsersList(list);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMsg('تعذر تحميل قائمة المستخدمين: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
 
@@ -115,12 +137,19 @@ export const ManageNotifications = () => {
 
   const fetchRecurring = async () => {
     try {
-      const snap = await getDocs(collection(db, 'recurring_notifications'));
+      // Multi-group: filter by active group id so each khors only sees its own
+      // recurring notifications.
+      const q = query(
+        collection(db, 'recurring_notifications'),
+        where('groupId', '==', activeGroupId)
+      );
+      const snap = await getDocs(q);
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as RecurringNotification));
       list.sort((a, b) => a.dayOfWeek - b.dayOfWeek);
       setRecurringList(list);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMsg('تعذر تحميل الإشعارات الثابتة: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
 
@@ -149,11 +178,13 @@ export const ManageNotifications = () => {
       const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const currentWeekKey = getWeekIdentifier();
 
-      // Fetch all users to deliver to
-      const usersSnap = await getDocs(collection(db, 'users'));
+      // Fetch users belonging to the ACTIVE GROUP only (multi-group isolation).
+      // This guarantees inbox delivery + targeted push IDs never cross groups.
+      const usersSnap = await getDocs(query(collection(db, 'users'), where('groupId', '==', activeGroupId)));
       const allUsers = usersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
       let dispatchedCount = 0;
+      let pushFailures = 0;
 
       // 1. Process One-time Scheduled Notifications
       const schedSnap = await getDocs(collection(db, 'notifications_scheduled'));
@@ -182,21 +213,25 @@ export const ManageNotifications = () => {
           });
         }
 
-        // Send push notification to OneSignal
+        // Send push notification to OneSignal (segment name MUST be 'Subscribed Users').
+        // sendOneSignalPush swallows internal errors and returns null on failure —
+        // we surface those failures to the admin via pushFailures.
         if (notif.audience === 'all') {
-          await sendOneSignalPush({
+          const pushRes = await sendOneSignalPush({
             title: notif.title,
             body: notif.body,
             includedSegments: ['Subscribed Users']
           });
+          if (!pushRes) pushFailures++;
         } else {
           const targetIds = targets.map((u: any) => u.id).filter(Boolean);
           if (targetIds.length > 0) {
-            await sendOneSignalPush({
+            const pushRes = await sendOneSignalPush({
               title: notif.title,
               body: notif.body,
               externalUserIds: targetIds
             });
+            if (!pushRes) pushFailures++;
           }
         }
 
@@ -238,21 +273,24 @@ export const ManageNotifications = () => {
             });
           }
 
-          // Send push notification to OneSignal
+          // Send push notification to OneSignal (segment name MUST be 'Subscribed Users').
+          // sendOneSignalPush returns null on failure — count it so we can surface.
           if (rec.audience === 'all') {
-            await sendOneSignalPush({
+            const pushRes = await sendOneSignalPush({
               title: rec.title,
               body: rec.body,
               includedSegments: ['Subscribed Users']
             });
+            if (!pushRes) pushFailures++;
           } else {
             const targetIds = targets.map((u: any) => u.id).filter(Boolean);
             if (targetIds.length > 0) {
-              await sendOneSignalPush({
+              const pushRes = await sendOneSignalPush({
                 title: rec.title,
                 body: rec.body,
                 externalUserIds: targetIds
               });
+              if (!pushRes) pushFailures++;
             }
           }
 
@@ -270,11 +308,14 @@ export const ManageNotifications = () => {
       await fetchRecurring();
 
       if (manualTrigger) {
-        setSuccessMsg(
-          dispatchedCount > 0 
-            ? `تم توزيع ${dispatchedCount} إشعار بنجاح وإرسالها لصناديق وارد المستخدمين ✅` 
-            : 'لا توجد إشعارات مجدولة مستحقة في الوقت الحالي.'
-        );
+        if (dispatchedCount > 0) {
+          setSuccessMsg(`تم توزيع ${dispatchedCount} إشعار بنجاح وإرسالها لصناديق وارد المستخدمين ✅`);
+          if (pushFailures > 0) {
+            setErrorMsg(`تنبيه: فشل إرسال ${pushFailures} إشعار push عبر OneSignal (تم التسليم للصندوق فقط).`);
+          }
+        } else {
+          setSuccessMsg('لا توجد إشعارات مجدولة مستحقة في الوقت الحالي.');
+        }
       }
     } catch (err: any) {
       console.error("Notification dispatch error:", err);
@@ -403,14 +444,21 @@ export const ManageNotifications = () => {
       setBody('');
       setSpecificUserId('');
 
-      const recipients = pushRes?.result?.recipients ?? pushRes?.recipients;
-      const errors = pushRes?.result?.errors ?? pushRes?.errors;
-      const allPlayersNotSubscribed = Array.isArray(errors) && errors.includes('All included players are not subscribed');
-
-      if (recipients === 0 || allPlayersNotSubscribed) {
-        setSuccessMsg(`تم حفظ الإشعار بالصندوق، ولكن لم يوجد أجهزة مشتركة حالياً في OneSignal بانتظار الإشعار. يرجى الضغط على "تفعيل الإشعارات" في الموبايل أولاً.`);
+      // sendOneSignalPush returns null on failure — surface it to the admin
+      // instead of silently claiming success.
+      if (!pushRes) {
+        setErrorMsg('فشل إرسال الإشعار عبر OneSignal — تحقق من الاتصال أو حالة الخدمة.');
+        setSuccessMsg(`تم حفظ الإشعار في صندوق ${targets.length} مستخدم، لكن Push لم يصل لأي جهاز.`);
       } else {
-        setSuccessMsg(`تم إرسال الإشعار بنجاح لـ ${recipients ? recipients + ' جهاز' : targets.length + ' مستخدم'}! 🚀`);
+        const recipients = pushRes?.result?.recipients ?? pushRes?.recipients;
+        const errors = pushRes?.result?.errors ?? pushRes?.errors;
+        const allPlayersNotSubscribed = Array.isArray(errors) && errors.includes('All included players are not subscribed');
+
+        if (recipients === 0 || allPlayersNotSubscribed) {
+          setSuccessMsg(`تم حفظ الإشعار بالصندوق، ولكن لم يوجد أجهزة مشتركة حالياً في OneSignal بانتظار الإشعار. يرجى الضغط على "تفعيل الإشعارات" في الموبايل أولاً.`);
+        } else {
+          setSuccessMsg(`تم إرسال الإشعار بنجاح لـ ${recipients ? recipients + ' جهاز' : targets.length + ' مستخدم'}! 🚀`);
+        }
       }
     } catch (err: any) {
       console.error(err);
@@ -442,7 +490,10 @@ export const ManageNotifications = () => {
         audience: recAudience,
         active: true,
         createdAt: new Date().toISOString(),
-        createdBy: userData?.id || 'admin'
+        createdBy: userData?.id || 'admin',
+        // Multi-group: stamp every new recurring notification with the active
+        // group id so it can be filtered later in fetchRecurring().
+        groupId: activeGroupId
       };
 
       if (editingRecId) {
@@ -487,6 +538,56 @@ export const ManageNotifications = () => {
     }
   };
 
+  // معاينة (Preview): send a test push to the admin's OWN device only,
+  // so they can sanity-check title/body wording before enabling a recurring
+  // notification for the whole group.
+  const handlePreviewRecurring = async (rec: RecurringNotification) => {
+    if (!userData?.id) {
+      setErrorMsg('لا يمكن إرسال المعاينة: لم يتم التعرف على حساب المسؤول.');
+      return;
+    }
+    setDispatching(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const pushRes = await sendOneSignalPush({
+        title: `🔍 معاينة: ${rec.title}`,
+        body: rec.body,
+        externalUserIds: [userData.id],
+      });
+      if (!pushRes) {
+        setErrorMsg('تعذر إرسال الإشعار التجريبي. تأكد من تفعيل الإشعارات على جهازك أولاً أو من حالة خدمة OneSignal.');
+        return;
+      }
+      setSuccessMsg('تم إرسال الإشعار التجريبي إلى جهازك ✅');
+    } catch (e: any) {
+      setErrorMsg('فشل إرسال المعاينة: ' + (e?.message || 'خطأ غير معروف'));
+    } finally {
+      setDispatching(false);
+    }
+  };
+
+  // Persist the per-group default audience into groups/{id}.settings.defaultAudience
+  // (types.ts is frozen so we use a dynamic settings key).
+  const handleSaveDefaultAudience = async (audience: 'all' | 'deacons' | 'parents') => {
+    if (!activeGroupId) return;
+    setSavingDefaultAudience(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await updateDoc(doc(db, 'groups', activeGroupId), {
+        'settings.defaultAudience': audience,
+      });
+      setDefaultAudience(audience);
+      setSuccessMsg('تم حفظ الجمهور الافتراضي لخورس «' + (activeGroup?.name || activeGroupId) + '» ✅');
+      await refreshGroup();
+    } catch (err: any) {
+      setErrorMsg('تعذر حفظ الجمهور الافتراضي: ' + (err?.message || 'خطأ غير معروف'));
+    } finally {
+      setSavingDefaultAudience(false);
+    }
+  };
+
   const handleEditRecurring = (rec: RecurringNotification) => {
     setEditingRecId(rec.id || null);
     setRecTitle(rec.title);
@@ -506,7 +607,9 @@ export const ManageNotifications = () => {
     setRecDayOfWeek(4);
     setRecTime('20:00');
     setRecColorTag('blue');
-    setRecAudience('all');
+    // Pre-fill with the per-group default audience (so admins don't have to
+    // re-pick it every time they create a notification).
+    setRecAudience(defaultAudience);
     setShowRecForm(false);
   };
 
@@ -561,6 +664,43 @@ export const ManageNotifications = () => {
           </div>
         </div>
       </div>
+
+      {/* Per-Group Default Audience Setting (admin only) */}
+      {userData?.role === 'admin' && (
+        <div className="bg-white p-4 md:p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl shrink-0">
+              <Settings className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-slate-800 text-sm">الجمهور الافتراضي للإشعارات الجديدة</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                يُطبَّق هذا الإعداد على الإشعارات الجديدة في خورس «{activeGroup?.name || activeGroupId}» فقط.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={defaultAudience}
+              onChange={e => setDefaultAudience(e.target.value as 'all' | 'deacons' | 'parents')}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-purple-500"
+            >
+              <option value="all">الجميع</option>
+              <option value="deacons">الشمامسة فقط</option>
+              <option value="parents">أولياء الأمور فقط</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => handleSaveDefaultAudience(defaultAudience)}
+              disabled={savingDefaultAudience}
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm disabled:opacity-50"
+            >
+              {savingDefaultAudience ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              حفظ
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex gap-2">
@@ -805,6 +945,16 @@ export const ManageNotifications = () => {
                   </div>
 
                   <div className="flex items-center justify-end gap-2 border-t md:border-t-0 pt-3 md:pt-0">
+                    <button
+                      onClick={() => handlePreviewRecurring(rec)}
+                      disabled={dispatching}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 disabled:opacity-50"
+                      title="معاينة الإشعار على جهازي"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      معاينة
+                    </button>
+
                     <button
                       onClick={() => handleToggleRecurringActive(rec)}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${

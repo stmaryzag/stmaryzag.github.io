@@ -1,41 +1,97 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // =========================================================================
-    // Helper Functions & Security Checks
+    // Helper Functions & Security Checks (Multi-Group aware)
     // =========================================================================
-    
+
     function isSignedIn() {
       return request.auth != null;
     }
-    
+
     function isUserDocExists() {
       return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
-    
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
     function getUserRole() {
-      return isUserDocExists() 
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role 
+      return isUserDocExists()
+        ? getUserData().role
         : 'unknown';
     }
-    
+
+    function getUserGroupId() {
+      return isUserDocExists()
+        ? getUserData().groupId
+        : 'main';
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         getUserRole() == 'admin' ||
         exists(/databases/$(database)/documents/admin/$(request.auth.uid))
       );
     }
-    
+
     function isAssistant() {
       return isSignedIn() && (
         getUserRole() == 'assistant' ||
         isAdmin()
       );
     }
-    
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Resource belongs to the caller's group OR caller is admin/assistant
+    // managing a group they're allowed to manage.
+    function resourceBelongsToCallerGroup() {
+      return isSignedIn() && (
+        resource.data.groupId == getUserGroupId() ||
+        isAdmin()
+      );
+    }
+
+    function isAdminForGroup(gid) {
+      return isSignedIn() && (
+        isAdmin() && (
+          // admin who can manage all groups (no adminOfGroupIds set)
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          getUserData().adminOfGroupIds == null ||
+          (getUserData().adminOfGroupIds is list && gid in getUserData().adminOfGroupIds) ||
+          gid in [getUserData().groupId]
+        )
+      );
+    }
+
+    // =========================================================================
+    // 0. Groups Collection (the multi-group registry)
+    // =========================================================================
+    match /groups/{groupId} {
+      allow read: if isSignedIn();
+      // Only admins can create / edit groups. Anyone signed-in can read the list
+      // (needed to populate the group switcher).
+      allow create, update, delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Inter-Group Competitions
+    // =========================================================================
+    match /group_competitions/{competitionId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /group_competition_participants/{participantId} {
+      allow read: if isSignedIn();
+      // Created/updated by admin OR by the trusted server function (TODO).
+      // For now we allow admin to write; clients only read.
+      allow write: if isAdmin();
     }
 
     // =========================================================================
@@ -44,13 +100,13 @@ service cloud.firestore {
     match /users/{userId} {
       // Any authenticated user can read directory info (names, teams, levels)
       allow read: if isSignedIn();
-      
-      // Admins can create/manage, or users can create their own profile upon login
+
+      // Self-create on first login OR admin/assistant creating a new account
       allow create: if isSignedIn();
-      
+
       // Self-updates (profile photo, phone, etc.) or management by admin/assistant
       allow update: if isOwner(userId) || isAssistant() || isAdmin();
-      
+
       // Deletions strictly restricted to Admins
       allow delete: if isAdmin();
     }
@@ -86,22 +142,22 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow write: if isAdmin() || isAssistant();
     }
-    
+
     match /areas/{areaId} {
       allow read: if isSignedIn();
       allow write: if isAdmin() || isAssistant();
     }
-    
+
     match /teams/{teamId} {
       allow read: if isSignedIn();
       allow write: if isAdmin() || isAssistant();
     }
-    
+
     match /activity_types/{activityId} {
       allow read: if isSignedIn();
       allow write: if isAdmin() || isAssistant();
     }
-    
+
     match /monthly_winners/{winnerId} {
       allow read: if isSignedIn();
       allow write: if isAdmin() || isAssistant();
@@ -115,7 +171,7 @@ service cloud.firestore {
       allow create: if isAssistant() || isAdmin();
       allow update, delete: if isAssistant() || isAdmin();
     }
-    
+
     match /points_log/{logId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
@@ -139,7 +195,7 @@ service cloud.firestore {
       allow create, delete: if isAssistant() || isAdmin();
       allow update: if isSignedIn(); // Callers update their call status/notes
     }
-    
+
     match /home_visits/{visitId} {
       allow read: if isSignedIn();
       allow write: if isAssistant() || isAdmin();
@@ -152,12 +208,12 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow write: if isAssistant() || isAdmin();
     }
-    
+
     match /recurring_notifications/{notifId} {
       allow read: if isSignedIn();
       allow write: if isAssistant() || isAdmin();
     }
-    
+
     match /notifications_inbox/{inboxId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
@@ -165,8 +221,9 @@ service cloud.firestore {
       allow delete: if isSignedIn();
     }
 
-    // =========================================================================
-    // 10. Fallback Catch-All for Authenticated Operations (REMOVED FOR SECURITY)
-    // =========================================================================
+    // IMPORTANT: NO catch-all fallback rule.
+    // Every collection must be explicitly listed above with the minimum
+    // required permissions. This was a critical security issue in the
+    // previous version (any authenticated user could read/write anything).
   }
 }

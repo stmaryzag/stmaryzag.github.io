@@ -1,13 +1,52 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, onSnapshot, getDocs, addDoc, setDoc, doc, deleteDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, getDocs, setDoc, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
-import { CheckCircle2, UserCheck, Calendar, Filter, Search, CheckCheck, Loader2, Award } from 'lucide-react';
+import { useGroup } from '../../contexts/GroupContext';
+import { CheckCircle2, UserCheck, Calendar, Filter, Search, CheckCheck, Loader2, Award, Zap, XCircle, Users } from 'lucide-react';
 import { UserData, ActivityType } from '../../types';
-import { awardAfteqadPointsOnAttendance, revertAfteqadPointsOnAttendanceCancel } from '../../utils/afetqadHelper';
+import { awardAfteqadPointsOnAttendance, revertAfteqadPointsOnAttendanceCancel, getLiturgicalWeekKey } from '../../utils/afetqadHelper';
+
+// Inline SVG sparkline showing a deacon's last-4-weeks attendance pattern.
+// We render 4 small bars; filled emerald = attended that liturgical week,
+// short slate = missed. No external chart lib needed.
+const AttendanceSparkline: React.FC<{
+  deaconId: string;
+  weeklyPatternMap: Record<string, Set<string>>;
+  selectedDate: string;
+}> = ({ deaconId, weeklyPatternMap, selectedDate }) => {
+  // Compute the last 4 liturgical week keys ending at the selectedDate.
+  const weekKeys: string[] = [];
+  const cursor = new Date(selectedDate);
+  for (let i = 0; i < 4; i++) {
+    weekKeys.push(getLiturgicalWeekKey(cursor));
+    cursor.setDate(cursor.getDate() - 7);
+  }
+  weekKeys.reverse(); // oldest -> newest
+
+  const attended = weekKeys.map(wk => weeklyPatternMap[deaconId]?.has(wk) || false);
+  const attendedCount = attended.filter(Boolean).length;
+
+  return (
+    <div className="flex items-center gap-1.5" title={`حضر ${attendedCount} من آخر 4 أسابيع`}>
+      <div className="flex items-end gap-[2px] h-3.5">
+        {attended.map((a, i) => (
+          <div
+            key={i}
+            className={`w-[3px] rounded-sm transition-all ${a ? 'bg-emerald-500' : 'bg-slate-200'}`}
+            style={{ height: a ? '100%' : '30%' }}
+          />
+        ))
+        }
+      </div>
+      <span className="text-[9px] font-bold text-slate-400 tabular-nums">{attendedCount}/4</span>
+    </div>
+  );
+};
 
 export const FastAttendance = () => {
   const { userData } = useAuth();
+  const { activeGroupId } = useGroup();
   
   const [deacons, setDeacons] = useState<UserData[]>([]);
   const [activities, setActivities] = useState<ActivityType[]>([]);
@@ -18,66 +57,129 @@ export const FastAttendance = () => {
   
   const [searchTerm, setSearchTerm] = useState('');
   const [recordedMap, setRecordedMap] = useState<Record<string, boolean>>({});
+  const [weeklyPatternMap, setWeeklyPatternMap] = useState<Record<string, Set<string>>>({});
+  const [quickMode, setQuickMode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
 
   const [deaconLoading, setDeaconLoading] = useState<Record<string, boolean>>({});
 
-  // 1. Fetch deacons & assistants & activities
+  // 1. Fetch activities (group-scoped so deacons in group A don't see group B's activities)
   useEffect(() => {
-    // Activities
     const unsubActivities = onSnapshot(
-      query(collection(db, 'activity_types'), where('active', '==', true)),
+      query(
+        collection(db, 'activity_types'),
+        where('active', '==', true),
+        where('groupId', '==', activeGroupId)
+      ),
       (snap) => {
         const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as ActivityType));
         setActivities(list);
-        if (list.length > 0 && !selectedActivityId) {
-          setSelectedActivityId(list[0].id);
-        }
-      }
+      },
+      (err) => console.error('FastAttendance: activities subscription error:', err)
     );
-
-    // Deacons
-    const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
-      const all = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
-      setDeacons(all.filter(u => u.role === 'deacon'));
-      setAssistants(all.filter(u => u.role === 'assistant' || u.role === 'admin'));
-    });
 
     return () => {
       unsubActivities();
-      unsubUsers();
     };
-  }, []);
+  }, [activeGroupId]);
 
-  // 2. Fetch existing attendance records for the selected activity and date to highlight already recorded deacons
+  // When activities list changes (e.g. group switch), make sure selectedActivityId
+  // still points to a valid activity — otherwise default to "قداس الأحد" or first.
   useEffect(() => {
-    if (!selectedActivityId || !selectedDate) return;
+    if (activities.length === 0) return;
+    setSelectedActivityId(prev => {
+      if (prev && activities.find(a => a.id === prev)) return prev;
+      const sundayLiturgy = activities.find(a => (a.name || '').includes('قداس الأحد'));
+      return (sundayLiturgy || activities[0]).id;
+    });
+  }, [activities]);
 
-    // Check attendance records for that day (within 24h of selectedDate)
+  // 1b. Fetch deacons & assistants (group-scoped)
+  useEffect(() => {
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'users'), where('groupId', '==', activeGroupId)),
+      (snap) => {
+        const all = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
+        setDeacons(all.filter(u => u.role === 'deacon'));
+        let allAssistants = all.filter(u => u.role === 'assistant' || u.role === 'admin');
+        // Always include the current admin/assistant in the dropdown even if their
+        // own user doc lives in another group (admins manage multiple groups).
+        if (userData && (userData.role === 'admin' || userData.role === 'assistant')
+            && !allAssistants.find(u => u.id === userData.id)) {
+          allAssistants = [userData, ...allAssistants];
+        }
+        setAssistants(allAssistants);
+      },
+      (err) => console.error('FastAttendance: users subscription error:', err)
+    );
+    return () => unsubUsers();
+  }, [activeGroupId, userData]);
+
+  // Quick mode: force the activity to the default "قداس الأحد" activity.
+  useEffect(() => {
+    if (!quickMode) return;
+    const sundayLiturgy = activities.find(a => (a.name || '').includes('قداس الأحد'));
+    if (sundayLiturgy) {
+      setSelectedActivityId(sundayLiturgy.id);
+    } else if (activities.length > 0) {
+      setSelectedActivityId(activities[0].id);
+    }
+  }, [quickMode, activities]);
+
+  // 2. Fetch existing attendance records for the selected activity and date (group-scoped).
+  //    Also builds the per-deacon sparkline map of the last 4 weeks from the SAME records.
+  useEffect(() => {
+    if (!selectedActivityId || !selectedDate || !activeGroupId) return;
+
     const fetchExisting = async () => {
       try {
+        // Group-scoped query: only records for the active group + selected activity.
+        // (Two equality filters are supported by Firestore single-field indexes — no
+        // composite index needed.)
         const q = query(
           collection(db, 'attendance_records'),
-          where('activityTypeId', '==', selectedActivityId)
+          where('activityTypeId', '==', selectedActivityId),
+          where('groupId', '==', activeGroupId)
         );
         const snap = await getDocs(q);
+
         const map: Record<string, boolean> = {};
+        const weeklyMap: Record<string, Set<string>> = {};
+        const fourWeeksAgo = new Date(selectedDate);
+        fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 28);
+        const fourWeeksAgoMs = fourWeeksAgo.getTime();
+
         snap.docs.forEach(d => {
           const data = d.data();
-          if (data.date && data.date.startsWith(selectedDate)) {
+          if (!data.date || !data.deaconId) return;
+          // Existing records for selected date
+          if (data.date.startsWith(selectedDate)) {
             map[data.deaconId] = true;
           }
+          // Sparkline: any attendance within the last 4 weeks for THIS activity
+          try {
+            const recDate = new Date(data.date);
+            if (recDate.getTime() >= fourWeeksAgoMs) {
+              const wk = getLiturgicalWeekKey(recDate);
+              if (!weeklyMap[data.deaconId]) weeklyMap[data.deaconId] = new Set();
+              weeklyMap[data.deaconId].add(wk);
+            }
+          } catch {
+            /* skip malformed date strings */
+          }
         });
+
         setRecordedMap(map);
+        setWeeklyPatternMap(weeklyMap);
       } catch (err) {
-        console.error("Error fetching existing attendance:", err);
+        console.error('FastAttendance: error fetching existing attendance:', err);
       }
     };
 
     fetchExisting();
-  }, [selectedActivityId, selectedDate]);
+  }, [selectedActivityId, selectedDate, activeGroupId]);
 
   const activeActivity = activities.find(a => a.id === selectedActivityId);
 
@@ -121,7 +223,8 @@ export const FastAttendance = () => {
           status: 'confirmed',
           recordedBy: userData?.id,
           recordedByName: userData?.fullName || 'الخادم',
-          timestamp: new Date().toISOString()
+          timestamp: new Date().toISOString(),
+          groupId: activeGroupId
         });
 
         const uniquePointsId = `att_pt_${deacon.id}_${activeActivity.id}_${selectedDate}`;
@@ -132,7 +235,8 @@ export const FastAttendance = () => {
           points: activeActivity.defaultPoints || 0,
           date: recordDate,
           addedBy: userData?.id,
-          monthKey
+          monthKey,
+          groupId: activeGroupId
         });
 
         // Check and award Afteqad points to deacons who contacted this attendee
@@ -145,12 +249,17 @@ export const FastAttendance = () => {
           setSuccessMsg(`تم تسجيل حضور ${deacon.fullName} (+${activeActivity.defaultPoints} نقطة)`);
         }
       } else {
-        // Unmark: Delete attendance record in Firestore and remove/deduct points
+        // Unmark: Delete attendance record in Firestore and remove/deduct points.
+        // Use explicit error logging instead of swallowing silently.
         const uniqueRecordId = `${deacon.id}_${activeActivity.id}_${selectedDate}`;
         const uniquePointsId = `att_pt_${deacon.id}_${activeActivity.id}_${selectedDate}`;
         
-        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch(() => {});
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch(() => {});
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch((err) => {
+          console.error('FastAttendance: failed to delete attendance record', err);
+        });
+        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch((err) => {
+          console.error('FastAttendance: failed to delete points log', err);
+        });
         
         // Revert any Afteqad points awarded to callers
         await revertAfteqadPointsOnAttendanceCancel(deacon.id, selectedDate);
@@ -225,7 +334,8 @@ export const FastAttendance = () => {
           status: 'confirmed',
           recordedBy: userData?.id,
           recordedByName: userData?.fullName || 'الخادم',
-          timestamp: new Date().toISOString()
+          timestamp: new Date().toISOString(),
+          groupId: activeGroupId
         });
 
         const uniquePointsId = `att_pt_${d.id}_${activeActivity.id}_${selectedDate}`;
@@ -236,7 +346,8 @@ export const FastAttendance = () => {
           points: activeActivity.defaultPoints || 0,
           date: recordDate,
           addedBy: userData?.id,
-          monthKey
+          monthKey,
+          groupId: activeGroupId
         });
 
         // Trigger Afteqad reward check
@@ -252,6 +363,51 @@ export const FastAttendance = () => {
     } catch (err: any) {
       console.error(err);
       alert('حدث خطأ أثناء التسجيل الجماعي: ' + err.message);
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  // Bulk unmark: remove attendance + points for all currently-recorded visible deacons.
+  // Uses explicit error logging (no silent catches) so failures surface in console.
+  const handleUnmarkAllVisible = async () => {
+    if (!activeActivity) return;
+    const recorded = filteredDeacons.filter(d => recordedMap[d.id]);
+    if (recorded.length === 0) {
+      alert('لا يوجد شمامسة مسجلين لإلغائهم.');
+      return;
+    }
+
+    if (!window.confirm(`هل تريد إلغاء حضور جماعي لـ ${recorded.length} شماس بنشاط (${activeActivity.name})؟ سيتم خصم النقاط أيضاً.`)) return;
+
+    setBatchLoading(true);
+    try {
+      for (const d of recorded) {
+        const uniqueRecordId = `${d.id}_${activeActivity.id}_${selectedDate}`;
+        const uniquePointsId = `att_pt_${d.id}_${activeActivity.id}_${selectedDate}`;
+
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch((err) => {
+          console.error('FastAttendance: bulk delete attendance record failed', err);
+        });
+        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch((err) => {
+          console.error('FastAttendance: bulk delete points log failed', err);
+        });
+
+        // Revert any Afteqad rewards that were triggered by the now-cancelled attendance
+        await revertAfteqadPointsOnAttendanceCancel(d.id, selectedDate);
+      }
+
+      setRecordedMap(prev => {
+        const next = { ...prev };
+        recorded.forEach(d => { delete next[d.id]; });
+        return next;
+      });
+
+      setSuccessMsg(`تم إلغاء حضور ${recorded.length} شماس بنجاح (-${activeActivity.defaultPoints} نقطة لكل منهم)`);
+      setTimeout(() => setSuccessMsg(''), 4000);
+    } catch (err: any) {
+      console.error(err);
+      alert('حدث خطأ أثناء الإلغاء الجماعي: ' + err.message);
     } finally {
       setBatchLoading(false);
     }
@@ -286,26 +442,93 @@ export const FastAttendance = () => {
         </div>
       </div>
 
+      {/* Summary Bar — present/total for the selected activity & date */}
+      <div className="bg-white p-4 rounded-2xl shadow-sm border border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className={`p-2.5 rounded-xl ${recordedCount === filteredDeacons.length && filteredDeacons.length > 0 ? 'bg-emerald-100' : 'bg-amber-100'}`}>
+            <Users className={`w-5 h-5 ${recordedCount === filteredDeacons.length && filteredDeacons.length > 0 ? 'text-emerald-600' : 'text-amber-600'}`} />
+          </div>
+          <div>
+            <span className="block text-[10px] text-slate-500 font-bold">ملخص التحضير</span>
+            <span className="block text-sm font-black text-slate-800">
+              {activeActivity?.name || '—'} · {selectedDate}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="text-center px-4 py-1.5 bg-emerald-50 rounded-xl border border-emerald-100">
+            <div className="text-[10px] text-emerald-700 font-bold">الحاضرون</div>
+            <div className="text-lg font-black text-emerald-700 tabular-nums">{recordedCount}</div>
+          </div>
+          <div className="text-center px-4 py-1.5 bg-slate-50 rounded-xl border border-slate-200">
+            <div className="text-[10px] text-slate-500 font-bold">الإجمالي</div>
+            <div className="text-lg font-black text-slate-700 tabular-nums">{filteredDeacons.length}</div>
+          </div>
+          <div className="text-center px-4 py-1.5 bg-amber-50 rounded-xl border border-amber-100">
+            <div className="text-[10px] text-amber-700 font-bold">الغائبون</div>
+            <div className="text-lg font-black text-amber-700 tabular-nums">{filteredDeacons.length - recordedCount}</div>
+          </div>
+        </div>
+      </div>
+
       {/* Control Bar: Activity selector, Date, Filter */}
       <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
-              <Award className="w-4 h-4 text-emerald-600" />
-              النشاط أو القداس
-            </label>
-            <select
-              value={selectedActivityId}
-              onChange={(e) => setSelectedActivityId(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-500"
-            >
-              {activities.map(act => (
-                <option key={act.id} value={act.id}>
-                  {act.name} (+{act.defaultPoints} نقطة)
-                </option>
-              ))}
-            </select>
+        {/* Quick Mode toggle */}
+        <div className="flex items-center justify-between bg-gradient-to-l from-emerald-50 to-slate-50 p-3 rounded-2xl border border-emerald-100">
+          <div className="flex items-center gap-2">
+            <Zap className={`w-4 h-4 ${quickMode ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <div>
+              <p className="text-xs font-bold text-slate-800">وضع سريع</p>
+              <p className="text-[10px] text-slate-500">يخفي اختيار النشاط ويستخدم «قداس الأحد» افتراضياً</p>
+            </div>
           </div>
+          <label className="relative inline-flex items-center cursor-pointer">
+            <input
+              type="checkbox"
+              checked={quickMode}
+              onChange={() => setQuickMode(v => !v)}
+              className="sr-only peer"
+            />
+            <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Activity selector — hidden when quick mode is on */}
+          {!quickMode && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-emerald-600" />
+                النشاط أو القداس
+              </label>
+              <select
+                value={selectedActivityId}
+                onChange={(e) => setSelectedActivityId(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-500"
+              >
+                {activities.map(act => (
+                  <option key={act.id} value={act.id}>
+                    {act.name} (+{act.defaultPoints} نقطة)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* When quick mode is on, show a read-only chip explaining the active activity */}
+          {quickMode && (
+            <div className="sm:col-span-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-emerald-600" />
+                النشاط النشط (وضع سريع)
+              </label>
+              <div className="w-full px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
+                <Zap className="w-3.5 h-3.5" />
+                {activeActivity?.name || 'قداس الأحد'}
+                <span className="mr-auto text-[10px] text-emerald-600">+{activeActivity?.defaultPoints || 0} نقطة</span>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
@@ -354,21 +577,33 @@ export const FastAttendance = () => {
           </div>
         </div>
 
-        {/* Quick Bulk Action Button */}
+        {/* Bulk Actions: select all / unselect all */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
           <div className="text-xs text-slate-500">
-            اضغط على بطاقة أي شماس لتحضيره فوراً أو استخدم التحضير الجماعي
+            اضغط على بطاقة أي شماس لتحضيره فوراً أو استخدم التحضير/الإلغاء الجماعي
           </div>
 
-          <button
-            type="button"
-            onClick={handleMarkAllVisible}
-            disabled={batchLoading || filteredDeacons.length === 0}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm shadow-emerald-600/20 disabled:opacity-50"
-          >
-            {batchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCheck className="w-4 h-4" />}
-            تحضير كل الظاهرين دفعة واحدة ({filteredDeacons.length - recordedCount} متبقي)
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUnmarkAllVisible}
+              disabled={batchLoading || recordedCount === 0}
+              className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {batchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
+              إلغاء الكل ({recordedCount})
+            </button>
+
+            <button
+              type="button"
+              onClick={handleMarkAllVisible}
+              disabled={batchLoading || filteredDeacons.length === 0}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm shadow-emerald-600/20 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {batchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCheck className="w-4 h-4" />}
+              تحديد الكل ({filteredDeacons.length - recordedCount} متبقي)
+            </button>
+          </div>
         </div>
       </div>
 

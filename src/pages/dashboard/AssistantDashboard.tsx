@@ -2,28 +2,34 @@ import { useState, useEffect } from 'react';
 import { collection, query, where, getDocs, addDoc, onSnapshot, setDoc, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
-import { Users, CheckCircle, Clock, Loader2, CreditCard, CheckCircle2, XCircle, UserCheck, Trash2, Search, Filter, Sparkles } from 'lucide-react';
+import { useGroup } from '../../contexts/GroupContext';
+import { Users, CheckCircle, Clock, Loader2, CreditCard, CheckCircle2, XCircle, UserCheck, Trash2, Search, Filter, Sparkles, Send, UsersRound } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { SubscriptionRecord } from '../../types';
 import { subscribeSystemSettings } from '../../utils/systemSettings';
 import { sendSubscriptionNotification } from '../../utils/notificationHelper';
 import { awardAfteqadPointsOnAttendance, revertAfteqadPointsOnAttendanceCancel } from '../../utils/afetqadHelper';
+import { sendOneSignalPush } from '../../utils/onesignal';
 
 export const AssistantDashboard = () => {
   const { userData } = useAuth();
+  const { activeGroupId, activeGroup } = useGroup();
   const navigate = useNavigate();
   
   const [deacons, setDeacons] = useState<any[]>([]);
   const [activities, setActivities] = useState<any[]>([]);
+  const [teams, setTeams] = useState<any[]>([]);
   const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionRecord>>({});
   const [attendanceMap, setAttendanceMap] = useState<Record<string, boolean>>({});
   const [subscriptionPoints, setSubscriptionPoints] = useState<number>(300);
   
   const [selectedActivity, setSelectedActivity] = useState('');
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterScope, setFilterScope] = useState<'all' | 'my'>('all');
   const [attendanceLoadingId, setAttendanceLoadingId] = useState<string | null>(null);
   const [subLoading, setSubLoading] = useState<string | null>(null);
+  const [pushLoadingId, setPushLoadingId] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState('');
 
   const now = new Date();
@@ -38,28 +44,57 @@ export const AssistantDashboard = () => {
     return () => unsub();
   }, []);
 
-  // Fetch Deacons & Activities & Subscriptions
+  // Fetch Deacons, Activities, Teams & Subscriptions for the active group
   useEffect(() => {
-    if (!userData?.id) return;
+    if (!userData?.id || !activeGroupId) return;
     
-    // Fetch ALL active deacons so the assistant can record attendance for any deacon
-    const qDeacons = query(collection(db, 'users'), where('role', '==', 'deacon'));
+    // Fetch active deacons in the active group
+    const qDeacons = query(
+      collection(db, 'users'),
+      where('role', '==', 'deacon'),
+      where('groupId', '==', activeGroupId)
+    );
     const unsubDeacons = onSnapshot(qDeacons, (snap) => {
       setDeacons(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error('Deacons subscription error:', err);
     });
 
-    // Fetch active activities
-    const qActivities = query(collection(db, 'activity_types'), where('active', '==', true));
+    // Fetch active activities for the active group
+    const qActivities = query(
+      collection(db, 'activity_types'),
+      where('active', '==', true),
+      where('groupId', '==', activeGroupId)
+    );
     const unsubActivities = onSnapshot(qActivities, (snap) => {
       const acts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       setActivities(acts);
-      if (acts.length > 0 && !selectedActivity) {
-        setSelectedActivity(acts[0].id);
-      }
+      // Reset selected activity if it no longer exists in this group
+      setSelectedActivity(prev => (acts.length > 0 && acts.find(a => a.id === prev)) ? prev : (acts[0]?.id || ''));
+    }, (err) => {
+      console.error('Activities subscription error:', err);
     });
 
-    // Fetch subscriptions for current month
-    const qSubs = query(collection(db, 'subscriptions'), where('monthKey', '==', currentMonthKey));
+    // Fetch teams for the active group (for the team filter)
+    const qTeams = query(
+      collection(db, 'teams'),
+      where('groupId', '==', activeGroupId)
+    );
+    const unsubTeams = onSnapshot(qTeams, (snap) => {
+      setTeams(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error('Teams subscription error:', err);
+    });
+
+    // Reset team filter when the group changes
+    setSelectedTeamFilter('');
+
+    // Fetch subscriptions for current month in the active group
+    const qSubs = query(
+      collection(db, 'subscriptions'),
+      where('monthKey', '==', currentMonthKey),
+      where('groupId', '==', activeGroupId)
+    );
     const unsubSubs = onSnapshot(qSubs, (snap) => {
       const subMap: Record<string, SubscriptionRecord> = {};
       snap.docs.forEach(docSnap => {
@@ -67,23 +102,27 @@ export const AssistantDashboard = () => {
         subMap[data.deaconId] = { ...data, id: docSnap.id };
       });
       setSubscriptions(subMap);
+    }, (err) => {
+      console.error('Subscriptions subscription error:', err);
     });
 
     return () => {
       unsubDeacons();
       unsubActivities();
+      unsubTeams();
       unsubSubs();
     };
-  }, [userData, currentMonthKey]);
+  }, [userData?.id, activeGroupId, currentMonthKey]);
 
-  // Fetch today's attendance for selected activity
+  // Fetch today's attendance for the selected activity (filtered by active group)
   useEffect(() => {
-    if (!selectedActivity) return;
+    if (!selectedActivity || !activeGroupId) return;
     const fetchTodayAttendance = async () => {
       try {
         const q = query(
           collection(db, 'attendance_records'),
-          where('activityTypeId', '==', selectedActivity)
+          where('activityTypeId', '==', selectedActivity),
+          where('groupId', '==', activeGroupId)
         );
         const snap = await getDocs(q);
         const map: Record<string, boolean> = {};
@@ -95,11 +134,11 @@ export const AssistantDashboard = () => {
         });
         setAttendanceMap(map);
       } catch (e) {
-        console.error(e);
+        console.error('fetchTodayAttendance failed:', e);
       }
     };
     fetchTodayAttendance();
-  }, [selectedActivity, todayDateStr]);
+  }, [selectedActivity, activeGroupId, todayDateStr]);
 
   const handleToggleAttendance = async (deacon: any) => {
     if (!selectedActivity) {
@@ -114,7 +153,7 @@ export const AssistantDashboard = () => {
 
     try {
       if (!isAttended) {
-        // Record Attendance & Points
+        // Record Attendance & Points (tagged with the active group)
         const recordDate = `${todayDateStr}T${new Date().toTimeString().slice(0, 8)}Z`;
         await addDoc(collection(db, 'attendance_records'), {
           deaconId: deacon.id,
@@ -124,6 +163,7 @@ export const AssistantDashboard = () => {
           status: 'confirmed',
           recordedBy: userData?.id,
           recordedByName: userData?.fullName || 'الخادم',
+          groupId: activeGroupId,
           timestamp: new Date().toISOString()
         });
 
@@ -134,7 +174,8 @@ export const AssistantDashboard = () => {
           points,
           date: recordDate,
           addedBy: userData?.id,
-          monthKey: currentMonthKey
+          monthKey: currentMonthKey,
+          groupId: activeGroupId
         });
 
         // Award Afteqad points to deacons who contacted this attendee
@@ -151,7 +192,8 @@ export const AssistantDashboard = () => {
         const qAtt = query(
           collection(db, 'attendance_records'),
           where('deaconId', '==', deacon.id),
-          where('activityTypeId', '==', selectedActivity)
+          where('activityTypeId', '==', selectedActivity),
+          where('groupId', '==', activeGroupId)
         );
         const attSnap = await getDocs(qAtt);
         for (const d of attSnap.docs) {
@@ -189,7 +231,8 @@ export const AssistantDashboard = () => {
             points: -points,
             date: new Date().toISOString(),
             addedBy: userData?.id,
-            monthKey: currentMonthKey
+            monthKey: currentMonthKey,
+            groupId: activeGroupId
           });
         }
 
@@ -203,8 +246,8 @@ export const AssistantDashboard = () => {
 
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (error: any) {
-      console.error(error);
-      alert('حدث خطأ أثناء تعديل الحضور: ' + error.message);
+      console.error('handleToggleAttendance failed:', error);
+      alert('حدث خطأ أثناء تعديل الحضور: ' + (error?.message || 'خطأ غير معروف'));
     } finally {
       setAttendanceLoadingId(null);
     }
@@ -220,6 +263,7 @@ export const AssistantDashboard = () => {
       await setDoc(doc(db, 'subscriptions', subDocId), {
         deaconId: deacon.id,
         deaconName: deacon.fullName,
+        groupId: activeGroupId,
         monthKey: currentMonthKey,
         year: now.getFullYear(),
         month: now.getMonth() + 1,
@@ -240,6 +284,7 @@ export const AssistantDashboard = () => {
             date: nowIso,
             addedBy: userData?.id,
             monthKey: currentMonthKey,
+            groupId: activeGroupId,
             type: 'subscription_reward'
           });
         }
@@ -273,10 +318,34 @@ export const AssistantDashboard = () => {
 
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
-      console.error(err);
-      alert('حدث خطأ: ' + err.message);
+      console.error('handleToggleSubPayment failed:', err);
+      alert('حدث خطأ: ' + (err?.message || 'خطأ غير معروف'));
     } finally {
       setSubLoading(null);
+    }
+  };
+
+  const handleSendReminderPush = async (deacon: any) => {
+    if (!deacon?.id) return;
+    setPushLoadingId(deacon.id);
+    try {
+      const result = await sendOneSignalPush({
+        externalUserIds: [deacon.id],
+        title: 'تذكير ودي بدفع الاشتراك الشهري',
+        body: `لم يُسجل دفع اشتراك الخورس الشهري (${currentMonthKey}) البالغ 30 جنيهاً. برجاء التواصل مع الخادم لتحديث السجل. شكراً لالتزامكم 🌹`,
+        data: { type: 'subscription_reminder', monthKey: currentMonthKey, deaconId: deacon.id, groupId: activeGroupId }
+      });
+      if (result) {
+        setSuccessMsg(`تم إرسال إشعار تذكير إلى ${deacon.fullName} بنجاح 📨`);
+      } else {
+        setSuccessMsg(`تم تجهيز الإشعار إلى ${deacon.fullName} (قد يصل لاحقاً)`);
+      }
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch (e: any) {
+      console.error('handleSendReminderPush failed:', e);
+      alert('تعذر إرسال الإشعار: ' + (e?.message || 'خطأ غير معروف'));
+    } finally {
+      setPushLoadingId(null);
     }
   };
 
@@ -284,6 +353,9 @@ export const AssistantDashboard = () => {
   const myAssignedDeacons = deacons.filter(d => d.assignedAssistantId === userData?.id);
   const filteredDeacons = deacons.filter(d => {
     if (filterScope === 'my' && d.assignedAssistantId !== userData?.id) {
+      return false;
+    }
+    if (selectedTeamFilter && d.teamId !== selectedTeamFilter) {
       return false;
     }
     if (searchTerm.trim()) {
@@ -295,6 +367,11 @@ export const AssistantDashboard = () => {
     }
     return true;
   });
+
+  // Group stats — derived from already-loaded data
+  const presentTodayCount = Object.keys(attendanceMap).length;
+  const paidThisMonthCount = (Object.values(subscriptions) as SubscriptionRecord[]).filter(s => s?.paid).length;
+  const teamLookup = (id?: string) => teams.find(t => t.id === id)?.name || '';
 
   return (
     <div className="space-y-6">
@@ -308,6 +385,12 @@ export const AssistantDashboard = () => {
               <span className="px-3 py-0.5 bg-amber-400/20 text-amber-200 text-xs font-bold rounded-full border border-amber-300/30">
                 +{subscriptionPoints} نقطة عند دفع الاشتراك
               </span>
+              {activeGroup && (
+                <span className="px-3 py-0.5 bg-white/10 text-blue-100 text-xs font-bold rounded-full border border-white/15 flex items-center gap-1">
+                  <UsersRound className="w-3 h-3" />
+                  {activeGroup.name}
+                </span>
+              )}
             </div>
             <h2 className="text-xl md:text-2xl font-black">لوحة تحكم الخادم</h2>
             <p className="text-blue-100/80 text-xs mt-0.5">
@@ -318,6 +401,37 @@ export const AssistantDashboard = () => {
           <div className="bg-white/10 backdrop-blur-md px-4 py-3 rounded-2xl border border-white/15 text-center shrink-0">
             <span className="text-[11px] text-blue-200 block font-bold">إجمالي الشمامسة</span>
             <span className="text-xl font-black text-white">{deacons.length} شماس</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Group Stats Panel */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
+          <div className="p-2.5 bg-blue-50 text-blue-600 rounded-xl shrink-0">
+            <UsersRound className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] text-slate-500 font-bold">إجمالي الشمامسة</p>
+            <p className="text-lg font-black text-slate-800">{deacons.length} شماس</p>
+          </div>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
+          <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl shrink-0">
+            <CheckCircle className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] text-slate-500 font-bold">الحاضرون اليوم</p>
+            <p className="text-lg font-black text-slate-800">{presentTodayCount} شماس</p>
+          </div>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-3">
+          <div className="p-2.5 bg-amber-50 text-amber-600 rounded-xl shrink-0">
+            <CreditCard className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] text-slate-500 font-bold">مدفوع هذا الشهر</p>
+            <p className="text-lg font-black text-slate-800">{paidThisMonthCount} / {deacons.length}</p>
           </div>
         </div>
       </div>
@@ -426,6 +540,23 @@ export const AssistantDashboard = () => {
           </div>
         </div>
 
+        {/* Team filter — only visible when the group has multiple teams */}
+        {teams.length > 1 && (
+          <div className="flex items-center gap-2 -mt-1">
+            <Filter className="w-4 h-4 text-slate-400 shrink-0" />
+            <select
+              value={selectedTeamFilter}
+              onChange={(e) => setSelectedTeamFilter(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 text-xs font-bold text-slate-700"
+            >
+              <option value="">كل الفرق</option>
+              {teams.map(t => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {successMsg && (
           <div className="p-3 bg-emerald-50 text-emerald-800 rounded-2xl border border-emerald-200 text-xs font-bold text-center animate-in fade-in">
             {successMsg}
@@ -438,6 +569,8 @@ export const AssistantDashboard = () => {
             const isSubBusy = subLoading === deacon.id;
             const isAttended = !!attendanceMap[deacon.id];
             const isAttendanceBusy = attendanceLoadingId === deacon.id;
+            const isPushBusy = pushLoadingId === deacon.id;
+            const deaconTeamName = teamLookup(deacon.teamId);
 
             return (
               <div key={deacon.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 border border-slate-100 rounded-2xl hover:bg-slate-50 transition-colors gap-3">
@@ -451,16 +584,38 @@ export const AssistantDashboard = () => {
                   )}
                   <div>
                     <p className="font-bold text-slate-800 text-sm">{deacon.fullName}</p>
-                    <div className="flex items-center gap-2 mt-0.5">
+                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                       <span className="text-[11px] text-slate-400 font-mono" dir="ltr">@{deacon.username}</span>
                       {deacon.ownPhone && (
                         <span className="text-[11px] text-slate-500 font-mono" dir="ltr">{deacon.ownPhone}</span>
+                      )}
+                      {deaconTeamName && (
+                        <span className="text-[10px] px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full font-bold border border-indigo-100">
+                          {deaconTeamName}
+                        </span>
                       )}
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                  {/* Send reminder push — only for unpaid deacons */}
+                  {!isSubPaid && (
+                    <button
+                      onClick={() => handleSendReminderPush(deacon)}
+                      disabled={isPushBusy}
+                      title="إرسال إشعار تذكير بدفع الاشتراك"
+                      className="px-2.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 disabled:opacity-50 transition-colors"
+                    >
+                      {isPushBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      تذكير
+                    </button>
+                  )}
+
                   {/* Subscription 30 EGP toggle button */}
                   <button
                     onClick={() => handleToggleSubPayment(deacon)}

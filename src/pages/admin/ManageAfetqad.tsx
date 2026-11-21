@@ -1,22 +1,37 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  collection, query, getDocs, addDoc, where, orderBy, doc, getDoc, 
-  updateDoc, deleteDoc, writeBatch, limit 
+import {
+  collection, query, getDocs, addDoc, where, orderBy, doc, getDoc,
+  updateDoc, deleteDoc, writeBatch, limit
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
-import { 
-  Phone, Home, Loader2, Users, CheckCircle2, RefreshCcw, 
+import { useGroup } from '../../contexts/GroupContext';
+import {
+  Phone, Home, Loader2, Users, CheckCircle2, RefreshCcw,
   UserX, ShieldAlert, Sparkles, Filter, Search, Check, Clock,
   ArrowRight, PhoneCall, AlertTriangle, Save, Settings, Calendar,
-  Download, Award
+  Download, Award, Copy
 } from 'lucide-react';
 import { UserData } from '../../types';
 import { subscribeSystemSettings, updateSystemSettings } from '../../utils/systemSettings';
 import { getLiturgicalWeekKey, getLiturgicalWeekRange } from '../../utils/afetqadHelper';
 
+// Helper: compute the previous week's liturgical key from a given week key
+// (each liturgical week runs Friday → Friday, so subtract 7 days).
+const getPreviousWeekKey = (weekKey: string): string => {
+  const [y, m, d] = weekKey.split('-').map(Number);
+  if (!y || !m || !d) return weekKey;
+  const date = new Date(y, m - 1, d);
+  date.setDate(date.getDate() - 7);
+  const yy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+};
+
 export const ManageAfetqad = () => {
   const { userData } = useAuth();
+  const { activeGroupId } = useGroup();
   const [activeTab, setActiveTab] = useState<'weekly' | 'home'>('weekly');
   
   // Weekly assignments state
@@ -49,7 +64,7 @@ export const ManageAfetqad = () => {
 
   useEffect(() => {
     fetchInitialData();
-  }, [activeTab]);
+  }, [activeTab, activeGroupId]);
 
   // Subscribe to system settings
   useEffect(() => {
@@ -84,7 +99,13 @@ export const ManageAfetqad = () => {
   const fetchInitialData = async () => {
     setLoadingData(true);
     try {
-      const qDeacons = query(collection(db, 'users'), where('role', '==', 'deacon'));
+      // Filter deacons by the active group so callers/targets never leak
+      // between independent خوارس.
+      const qDeacons = query(
+        collection(db, 'users'),
+        where('role', '==', 'deacon'),
+        where('groupId', '==', activeGroupId)
+      );
       const snap = await getDocs(qDeacons);
       const allDeacons = snap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
       setDeacons(allDeacons);
@@ -95,27 +116,46 @@ export const ManageAfetqad = () => {
         await fetchHomeVisits(allDeacons);
       }
     } catch (e) {
-      console.error("Error loading afetqad data:", e);
+      console.error('ManageAfetqad: Error loading afetqad data:', e);
+      alert('تعذر تحميل بيانات الافتقاد. تحقق من الاتصال وحاول مرة أخرى.');
     } finally {
       setLoadingData(false);
     }
   };
 
   const fetchWeeklyAssignments = async (deaconsList = deacons) => {
-    // 1. Try fetching current week's assignments
+    // 1. Try fetching current week's assignments for the active group.
     let effectiveWeekKey = currentWeekKey;
-    let q = query(collection(db, 'afetqad_assignments'), where('weekKey', '==', currentWeekKey));
+    let q = query(
+      collection(db, 'afetqad_assignments'),
+      where('weekKey', '==', currentWeekKey),
+      where('groupId', '==', activeGroupId)
+    );
     let snap = await getDocs(q);
-    
-    // 2. If current week has no assignments yet, fallback to the latest available distribution so assignments never disappear
+
+    // 2. If current week has no assignments yet, fallback to the latest
+    // available distribution *within the active group* so assignments
+    // never disappear — without leaking data from sibling groups.
     if (snap.empty) {
-      const qLatest = query(collection(db, 'afetqad_assignments'), orderBy('createdAt', 'desc'), limit(150));
+      const qLatest = query(
+        collection(db, 'afetqad_assignments'),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      );
       const latestSnap = await getDocs(qLatest);
-      if (!latestSnap.empty) {
-        const foundWeekKey = latestSnap.docs[0].data().weekKey;
+      const inGroupDoc = latestSnap.docs.find(d => {
+        const data = d.data() as any;
+        return data.groupId === activeGroupId;
+      });
+      if (inGroupDoc) {
+        const foundWeekKey = (inGroupDoc.data() as any).weekKey;
         if (foundWeekKey) {
           effectiveWeekKey = foundWeekKey;
-          q = query(collection(db, 'afetqad_assignments'), where('weekKey', '==', foundWeekKey));
+          q = query(
+            collection(db, 'afetqad_assignments'),
+            where('weekKey', '==', foundWeekKey),
+            where('groupId', '==', activeGroupId)
+          );
           snap = await getDocs(q);
         }
       }
@@ -158,12 +198,17 @@ export const ManageAfetqad = () => {
     if (deacons.length === 0) return;
     setLoadingAbsentees(true);
     try {
-      // Find the most recent attendance records
-      const qAtt = query(collection(db, 'attendance_records'), orderBy('date', 'desc'), limit(200));
+      // Find the most recent attendance records for the active group
+      const qAtt = query(
+        collection(db, 'attendance_records'),
+        where('groupId', '==', activeGroupId),
+        orderBy('date', 'desc'),
+        limit(200)
+      );
       const snap = await getDocs(qAtt);
-      
+
       if (snap.empty) {
-        alert('لم يتم العثور على سجلات حضور سابقة للاستيراد منها.');
+        alert('لم يتم العثور على سجلات حضور سابقة للاستيراد منها في هذه المجموعة.');
         return;
       }
 
@@ -199,7 +244,11 @@ export const ManageAfetqad = () => {
   };
 
   const fetchHomeVisits = async (deaconsList = deacons) => {
-    const q = query(collection(db, 'home_visits'), orderBy('date', 'desc'));
+    const q = query(
+      collection(db, 'home_visits'),
+      where('groupId', '==', activeGroupId),
+      orderBy('date', 'desc')
+    );
     const snap = await getDocs(q);
     const deaconsMap = new Map<string, UserData>(deaconsList.map(d => [d.id, d]));
 
@@ -334,14 +383,18 @@ export const ManageAfetqad = () => {
         throw new Error('تعذر إيجاد حل توزيع متوازن');
       }
 
-      // Step 2: Delete previous assignments for this week
-      const qOld = query(collection(db, 'afetqad_assignments'), where('weekKey', '==', currentWeekKey));
+      // Step 2: Delete previous assignments for this week (only inside the active group)
+      const qOld = query(
+        collection(db, 'afetqad_assignments'),
+        where('weekKey', '==', currentWeekKey),
+        where('groupId', '==', activeGroupId)
+      );
       const oldSnap = await getDocs(qOld);
       for (const d of oldSnap.docs) {
         await deleteDoc(doc(db, 'afetqad_assignments', d.id));
       }
 
-      // Step 3: Insert new assignments into Firestore
+      // Step 3: Insert new assignments into Firestore (tagged with the active group)
       for (const item of bestSolution) {
         await addDoc(collection(db, 'afetqad_assignments'), {
           callerId: item.callerId,
@@ -349,6 +402,10 @@ export const ManageAfetqad = () => {
           weekKey: currentWeekKey,
           priority: item.priority,
           status: 'pending',
+          completed: false,
+          completedAt: null,
+          callNotes: null,
+          groupId: activeGroupId,
           createdAt: new Date().toISOString()
         });
       }
@@ -363,16 +420,136 @@ export const ManageAfetqad = () => {
     }
   };
 
+  // --------------------------------------------------------------------
+  // Clone last week's schedule into the current week — copies every
+  // assignment from the previous liturgical week into the current one,
+  // generating new ids and resetting completion state. Useful when the
+  // caller/target distribution should stay stable across two weeks.
+  // --------------------------------------------------------------------
+  const handleCloneLastWeek = async () => {
+    const prevKey = getPreviousWeekKey(currentWeekKey);
+    if (!window.confirm(
+      `سيتم نسخ جدول الأسبوع الماضي (${prevKey}) إلى الأسبوع الحالي (${currentWeekKey}) ` +
+      `لهذه المجموعة. سيتم استبدال أي توزيع حالي لهذا الأسبوع. متابعة؟`
+    )) return;
+    setLoadingAlgorithm(true);
+    try {
+      const qPrev = query(
+        collection(db, 'afetqad_assignments'),
+        where('weekKey', '==', prevKey),
+        where('groupId', '==', activeGroupId)
+      );
+      const prevSnap = await getDocs(qPrev);
+      if (prevSnap.empty) {
+        alert(`لا يوجد جدول افتقاد للأسبوع الماضي (${prevKey}) في هذه المجموعة.`);
+        return;
+      }
+
+      // Delete existing current-week assignments before cloning so we
+      // never end up with duplicates.
+      const qCurrent = query(
+        collection(db, 'afetqad_assignments'),
+        where('weekKey', '==', currentWeekKey),
+        where('groupId', '==', activeGroupId)
+      );
+      const currentSnap = await getDocs(qCurrent);
+      for (const d of currentSnap.docs) {
+        await deleteDoc(doc(db, 'afetqad_assignments', d.id));
+      }
+
+      let clonedCount = 0;
+      for (const d of prevSnap.docs) {
+        const data = d.data() as any;
+        await addDoc(collection(db, 'afetqad_assignments'), {
+          callerId: data.callerId,
+          targetId: data.targetId,
+          weekKey: currentWeekKey,
+          priority: data.priority || false,
+          status: 'pending',
+          completed: false,
+          completedAt: null,
+          callNotes: null,
+          pointsAwarded: false,
+          pointsAwardedAt: null,
+          pointsLogId: null,
+          awardedPoints: null,
+          attendanceDate: null,
+          groupId: activeGroupId,
+          clonedFrom: d.id,
+          createdAt: new Date().toISOString()
+        });
+        clonedCount++;
+      }
+
+      await fetchWeeklyAssignments(deacons);
+      alert(`تم نسخ ${clonedCount} مهمة افتقاد من الأسبوع الماضي إلى الأسبوع الحالي.`);
+    } catch (err: any) {
+      console.error('ManageAfetqad: clone last week error:', err);
+      alert('تعذر نسخ جدول الأسبوع الماضي: ' + (err?.message || err));
+    } finally {
+      setLoadingAlgorithm(false);
+    }
+  };
+
+  // --------------------------------------------------------------------
+  // Reset all calls for the current week — sets every assignment back to
+  // pending and clears completion metadata (timestamps, notes, awards).
+  // Useful when the week needs to be re-run with the same distribution.
+  // --------------------------------------------------------------------
+  const handleResetWeekCalls = async () => {
+    if (assignments.length === 0) {
+      alert('لا توجد مكالمات لإعادة تعيينها في هذا الأسبوع.');
+      return;
+    }
+    if (!window.confirm(
+      `سيتم إعادة تعيين جميع مكالمات الأسبوع (${currentWeekKey}) في هذه المجموعة ` +
+      `إلى "غير منجزة" ومسح ملاحظاتها. متابعة؟`
+    )) return;
+    setLoadingAlgorithm(true);
+    try {
+      const q = query(
+        collection(db, 'afetqad_assignments'),
+        where('weekKey', '==', currentWeekKey),
+        where('groupId', '==', activeGroupId)
+      );
+      const snap = await getDocs(q);
+      let resetCount = 0;
+      for (const d of snap.docs) {
+        await updateDoc(doc(db, 'afetqad_assignments', d.id), {
+          status: 'pending',
+          completed: false,
+          completedAt: null,
+          callNotes: null,
+          pointsAwarded: false,
+          pointsAwardedAt: null,
+          pointsLogId: null,
+          awardedPoints: null,
+          attendanceDate: null
+        });
+        resetCount++;
+      }
+      await fetchWeeklyAssignments(deacons);
+      alert(`تم إعادة تعيين ${resetCount} مهمة اتصال في هذا الأسبوع.`);
+    } catch (err: any) {
+      console.error('ManageAfetqad: reset week calls error:', err);
+      alert('تعذر إعادة تعيين المكالمات: ' + (err?.message || err));
+    } finally {
+      setLoadingAlgorithm(false);
+    }
+  };
+
   const handleToggleTaskStatus = async (taskId: string, currentStatus: string) => {
     try {
       const newStatus = currentStatus === 'completed' ? 'pending' : 'completed';
       await updateDoc(doc(db, 'afetqad_assignments', taskId), {
         status: newStatus,
+        completed: newStatus === 'completed',
         completedAt: newStatus === 'completed' ? new Date().toISOString() : null
       });
-      setAssignments(prev => prev.map(a => a.id === taskId ? { ...a, status: newStatus } : a));
+      setAssignments(prev => prev.map(a => a.id === taskId ? { ...a, status: newStatus, completed: newStatus === 'completed' } : a));
     } catch (e) {
-      console.error(e);
+      console.error('ManageAfetqad: toggle task status error:', e);
+      alert('تعذر تحديث حالة المهمة. حاول مرة أخرى.');
     }
   };
 
@@ -386,6 +563,7 @@ export const ManageAfetqad = () => {
         date: new Date(visitDate).toISOString(),
         notes: visitNotes,
         recordedBy: userData?.id,
+        groupId: activeGroupId,
         createdAt: new Date().toISOString()
       });
       setSelectedDeacon('');
@@ -394,7 +572,8 @@ export const ManageAfetqad = () => {
       await fetchHomeVisits(deacons);
       alert('تم حفظ الزيارة المنزلية بنجاح.');
     } catch (error) {
-      console.error(error);
+      console.error('ManageAfetqad: save home visit error:', error);
+      alert('تعذر حفظ الزيارة المنزلية. حاول مرة أخرى.');
     } finally {
       setSavingVisit(false);
     }
@@ -568,6 +747,56 @@ export const ManageAfetqad = () => {
 
       {activeTab === 'weekly' && (
         <div className="space-y-6">
+          {/* Weekly progress bar + bulk week actions (clone / reset) */}
+          <div className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-slate-700">تقدّم مكالمات الأسبوع</span>
+                  <span className="text-xs font-bold text-emerald-600">
+                    {assignments.filter(a => a.status === 'completed').length} / {assignments.length}
+                    {' '}
+                    ({assignments.length > 0
+                      ? Math.round((assignments.filter(a => a.status === 'completed').length / assignments.length) * 100)
+                      : 0}%)
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 rounded-full transition-all"
+                    style={{
+                      width: `${assignments.length > 0
+                        ? Math.round((assignments.filter(a => a.status === 'completed').length / assignments.length) * 100)
+                        : 0}%`
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleCloneLastWeek}
+                  disabled={loadingAlgorithm}
+                  className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all disabled:opacity-50"
+                  title="نسخ جدول الأسبوع الماضي إلى الأسبوع الحالي"
+                >
+                  {loadingAlgorithm ? <Loader2 className="w-4 h-4 animate-spin" /> : <Copy className="w-4 h-4" />}
+                  نسخ جدول الأسبوع الماضي
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetWeekCalls}
+                  disabled={loadingAlgorithm || assignments.length === 0}
+                  className="px-3.5 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all disabled:opacity-50"
+                  title="إعادة تعيين كل مكالمات الأسبوع إلى غير منجزة"
+                >
+                  <RefreshCcw className="w-4 h-4" />
+                  إعادة تعيين المكالمات
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Algorithm Setup Box: Absent Selection & Run Button */}
           <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-5">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">

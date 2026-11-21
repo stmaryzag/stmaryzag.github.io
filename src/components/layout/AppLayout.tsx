@@ -6,9 +6,12 @@ import { useState, useEffect } from 'react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { PushNotificationBanner } from '../notifications/PushNotificationBanner';
+import { GroupSwitcher } from '../GroupSwitcher';
+import { useGroup } from '../../contexts/GroupContext';
 
 export const AppLayout = () => {
   const { userData, logout } = useAuth();
+  const { activeGroup } = useGroup();
   const navigate = useNavigate();
   const location = useLocation();
   const [unreadCount, setUnreadCount] = useState(0);
@@ -56,13 +59,28 @@ export const AppLayout = () => {
           <div className="min-w-0">
             <h1 className="font-extrabold text-slate-800 text-sm truncate">{userData?.fullName}</h1>
             <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="text-[11px] font-bold px-2 py-0.2 rounded-full bg-indigo-50 text-indigo-700">
+              <span
+                className="text-[11px] font-bold px-2 py-0.2 rounded-full bg-indigo-50 text-indigo-700"
+                title={activeGroup ? `المجموعة: ${activeGroup.name}` : undefined}
+              >
                 {userData?.role === 'deacon' ? 'شماس' : userData?.role === 'admin' ? 'أدمن النظام' : userData?.role === 'assistant' ? 'خادم' : 'ولي أمر'}
               </span>
+              {activeGroup && (
+                <span
+                  className="text-[10px] font-bold px-2 py-0.2 rounded-full text-white max-w-[90px] truncate"
+                  style={{ backgroundColor: activeGroup.color || '#4f46e5' }}
+                  title={`المجموعة: ${activeGroup.name}`}
+                >
+                  {activeGroup.name}
+                </span>
+              )}
               <span className="text-[10px] text-slate-400 font-mono hidden sm:inline" dir="ltr">@{userData?.username}</span>
             </div>
           </div>
         </div>
+
+        {/* Group Switcher (admin / assistant only — returns null otherwise) */}
+        <GroupSwitcher />
 
         {/* Desktop Nav Items */}
         <div className="hidden md:flex items-center gap-1.5 bg-slate-100/80 p-1.5 rounded-2xl border border-slate-200/60">
