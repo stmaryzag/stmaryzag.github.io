@@ -1,43 +1,87 @@
-import OneSignal from 'react-onesignal';
 import { UserData } from '../types';
 import { auth } from '../lib/firebase';
 
-export const ONESIGNAL_APP_ID = '779cfd74-9eb2-4c11-94a2-495b0e084014';
+export const ONESIGNAL_APP_ID = 'a38b4e47-cdad-4c82-8382-62d2cf71ae98';
 
-let isInitialized = false;
-let initPromise: Promise<boolean> | null = null;
+/**
+ * OneSignal Web SDK v16 is loaded in index.html via the official
+ * "Custom Code" setup (OneSignalSDK.page.js + window.OneSignalDeferred),
+ * and initializes itself with ONESIGNAL_APP_ID, the Workbox PWA service
+ * worker (sw.js) and the notify button at page load.
+ *
+ * These helpers therefore only WAIT for that global SDK to be ready —
+ * they never call init() again (double init is not allowed by the SDK).
+ *
+ * Deferred-queue note (verified against the v16 bundle): after the SDK
+ * finishes initializing it replaces OneSignalDeferred.push with a
+ * function that awaits init and then EXECUTES the pushed callback —
+ * so pushing a marker function is a reliable "init finished" signal.
+ */
 
-export const initOneSignal = async (): Promise<boolean> => {
-  if (typeof window === 'undefined') return false;
-  if (isInitialized) return true;
-  if (initPromise) return initPromise;
+declare global {
+  interface Window {
+    OneSignal?: any;
+    OneSignalDeferred?: Array<(api: any) => void | Promise<void>>;
+  }
+}
 
-  initPromise = (async () => {
-    try {
-      // Safely determine base path to avoid 404s on GitHub Pages or nested paths
-      const basePath = (import.meta as any).env?.BASE_URL || '/';
-      // Use the Vite PWA generated sw.js which we injected OneSignal into
-      const swPath = `${basePath === './' ? '/' : basePath}sw.js`.replace(/\/\/+/g, '/');
-      const scopePath = basePath === './' ? '/' : basePath;
+let readyPromise: Promise<any | null> | null = null;
 
-      await OneSignal.init({
-        appId: ONESIGNAL_APP_ID,
-        allowLocalhostAsSecureOrigin: true,
-        autoResubscribe: false,
-        serviceWorkerPath: swPath,
-        serviceWorkerParam: { scope: scopePath },
+/**
+ * Wait for the global OneSignal SDK (injected by index.html) to be loaded
+ * and initialized. Resolves with the SDK object, or null when unavailable
+ * (blocked CDN, non-browser context, or timeout — never throws).
+ */
+const waitForOneSignal = (timeoutMs: number = 10000): Promise<any | null> => {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.OneSignal && readyPromise) return readyPromise;
+
+  const p = new Promise<any | null>((resolve) => {
+    const startedAt = Date.now();
+
+    const finish = (sdk: any) => {
+      // SDK object exists — also wait (bounded) for the deferred init
+      // callback to be executed so init() has truly completed before
+      // any login/addTags/requestPermission call is made on it.
+      const initDone = new Promise<void>((res) => {
+        let settled = false;
+        const settle = () => { if (!settled) { settled = true; res(); } };
+        try {
+          (window.OneSignalDeferred || []).push(() => settle());
+        } catch { settle(); }
+        setTimeout(settle, 2000); // safety cap
       });
-      isInitialized = true;
-      console.log(`✅ OneSignal Web Push SDK Initialized successfully with custom SW: ${swPath}`);
-      return true;
-    } catch (err) {
-      console.warn('OneSignal init notice:', err);
-      // Even if init fails (e.g. in non-supported browser context/iframe), don't crash
-      return false;
-    }
-  })();
+      initDone.then(() => resolve(sdk)).catch(() => resolve(sdk));
+    };
 
-  return initPromise;
+    const tick = () => {
+      if (window.OneSignal) return finish(window.OneSignal);
+      if (Date.now() - startedAt > timeoutMs) return resolve(null);
+      setTimeout(tick, 150);
+    };
+    tick();
+  });
+
+  // If the SDK never appeared (timeout — e.g. slow CDN), forget the cached
+  // null so a later call can retry once the script finally loads.
+  p.then((sdk) => { if (!sdk) readyPromise = null; });
+
+  readyPromise = p;
+  return p;
+};
+
+/**
+ * Public initializer kept for backward compatibility with call sites.
+ * Returns true when the SDK (initialized from index.html) is ready.
+ */
+export const initOneSignal = async (): Promise<boolean> => {
+  const os = await waitForOneSignal();
+  if (!os) {
+    console.warn('OneSignal SDK is not available on this page (blocked or unsupported browser).');
+    return false;
+  }
+  console.log('✅ OneSignal Web SDK ready (initialized from index.html custom-code setup).');
+  return true;
 };
 
 /**
@@ -45,27 +89,25 @@ export const initOneSignal = async (): Promise<boolean> => {
  */
 export const identifyOneSignalUser = async (user: UserData) => {
   try {
-    const ok = await initOneSignal();
-    if (!ok) return;
+    const os = await waitForOneSignal();
+    if (!os || !user?.id) return;
 
-    if (user?.id) {
-      // Login with user ID as external_id
-      await OneSignal.login(user.id);
-      
-      // Set user tags for smart segment filtering
-      const tags: Record<string, string> = {
-        role: user.role || 'deacon',
-        username: user.username || '',
-        fullName: user.fullName || '',
-      };
+    // Login with user ID as external_id
+    await os.login(user.id);
 
-      if (user.grade) tags.grade = user.grade;
-      if (user.teamId) tags.teamId = user.teamId;
-      if (user.assignedAssistantId) tags.assignedAssistantId = user.assignedAssistantId;
+    // Set user tags for smart segment filtering
+    const tags: Record<string, string> = {
+      role: user.role || 'deacon',
+      username: user.username || '',
+      fullName: user.fullName || '',
+    };
 
-      await OneSignal.User.addTags(tags);
-      console.log(`✅ OneSignal identified user: ${user.fullName} (${user.role})`);
-    }
+    if (user.grade) tags.grade = user.grade;
+    if (user.teamId) tags.teamId = user.teamId;
+    if (user.assignedAssistantId) tags.assignedAssistantId = user.assignedAssistantId;
+
+    await os.User.addTags(tags);
+    console.log(`✅ OneSignal identified user: ${user.fullName} (${user.role})`);
   } catch (err) {
     console.warn('Error identifying OneSignal user:', err);
   }
@@ -76,8 +118,9 @@ export const identifyOneSignalUser = async (user: UserData) => {
  */
 export const logoutOneSignalUser = async () => {
   try {
-    if (isInitialized) {
-      await OneSignal.logout();
+    const os = await waitForOneSignal(4000);
+    if (os) {
+      await os.logout();
     }
   } catch (err) {
     console.warn('Error logging out from OneSignal:', err);
@@ -89,8 +132,9 @@ export const logoutOneSignalUser = async () => {
  */
 export const requestPushPermission = async (): Promise<boolean> => {
   try {
-    await initOneSignal();
-    const granted = await OneSignal.Notifications.requestPermission();
+    const os = await waitForOneSignal();
+    if (!os) return false;
+    const granted = await os.Notifications.requestPermission();
     return !!granted;
   } catch (err) {
     console.warn('Error requesting push permission:', err);
@@ -126,15 +170,15 @@ export const sendOneSignalPush = async (params: {
 }) => {
   try {
     console.log('🚀 Dispatching OneSignal Push request via backend proxy...');
-    
+
     // Get Firebase Auth token to authorize the request
     const user = auth.currentUser;
     const token = user ? await user.getIdToken() : '';
-    
+
     // Call server endpoint (avoids CORS and protects API keys)
     const res = await fetch('/api/onesignal/push', {
       method: 'POST',
-      headers: { 
+      headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },

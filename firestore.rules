@@ -135,11 +135,15 @@ service cloud.firestore {
       // Any authenticated user can read directory info (names, teams, levels)
       allow read: if isSignedIn();
 
-      // Self-create on first login OR admin/assistant creating a new account
-      allow create: if isSignedIn();
+      // Self-create on first login OR admin/assistant creating a new account.
+      // SECURITY: a signed-in user may self-create ONLY with a non-admin role.
+      // (Prevents a fresh Firebase signup from minting themselves role='admin'.)
+      allow create: if isAdmin() || (isSignedIn() && request.resource.data.role != 'admin');
 
-      // Self-updates (profile photo, phone, etc.) or management by admin/assistant
-      allow update: if isOwner(userId) || isAssistant() || isAdmin();
+      // Self-updates (profile photo, phone, etc.) — role must stay unchanged —
+      // or management by admin/assistant.
+      allow update: if (isOwner(userId) && request.resource.data.role == resource.data.role)
+                    || isAssistant() || isAdmin();
 
       // Deletions strictly restricted to Admins
       allow delete: if isAdmin();
@@ -149,8 +153,12 @@ service cloud.firestore {
     // 2. Admin System Collection
     // =========================================================================
     match /admin/{adminId} {
+      // Reads are needed during login (client verifies admin registry membership).
       allow read: if isSignedIn();
-      allow write: if isAdmin() || isSignedIn();
+      // SECURITY: admin registry writes are admin-only. Previously
+      // 'isAdmin() || isSignedIn()' allowed ANY signed-in user to self-register
+      // as admin (full privilege-escalation chain).
+      allow write: if isAdmin();
     }
 
     // =========================================================================
@@ -217,8 +225,11 @@ service cloud.firestore {
     // =========================================================================
     match /registration_requests/{requestId} {
       allow read: if isSignedIn();
-      allow create: if true; // Allows unauthenticated or authenticated submissions
-      allow update, delete: if isAssistant() || isAdmin() || isSignedIn();
+      // Deacons submit requests while signed in (DeaconDashboard).
+      allow create: if isSignedIn();
+      // Review/approve/reject is staff-only — previously any signed-in user
+      // could update/delete anyone's request.
+      allow update, delete: if isAssistant() || isAdmin();
     }
 
     // =========================================================================
@@ -253,6 +264,13 @@ service cloud.firestore {
       allow create: if isSignedIn();
       allow update: if isSignedIn(); // Mark as read
       allow delete: if isSignedIn();
+    }
+
+    // Broadcast notification log (written by ChorusAdminDashboard)
+    match /notifications/{notifId} {
+      allow read: if isSignedIn();
+      allow create: if isAssistant() || isAdmin() || isChorusAdmin();
+      allow update, delete: if isAdmin();
     }
 
     // IMPORTANT: NO catch-all fallback rule.

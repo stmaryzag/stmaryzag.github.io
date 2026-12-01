@@ -15,6 +15,31 @@
     <meta name="description" content="نظام خورس شمامسة كنيسة السيدة العذراء وماريوحنا الرسول لمتابعة الأنشطة والاشتراكات الشهرية والنقاط" />
     <meta property="og:title" content="الشمامسة" />
     <meta property="og:description" content="نظام خورس شمامسة كنيسة السيدة العذراء وماريوحنا الرسول لمتابعة الأنشطة والاشتراكات الشهرية والنقاط" />
+    <!-- ===== OneSignal Web Push (Custom Code setup — dashboard v2/12/2026) ===== -->
+    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+    <script>
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      OneSignalDeferred.push(async function(OneSignal) {
+        await OneSignal.init({
+          appId: "a38b4e47-cdad-4c82-8382-62d2cf71ae98",
+          safari_web_id: "web.onesignal.auto.014ea808-90d0-46f9-a566-af81aa1c1278",
+          notifyButton: {
+            enable: true,
+          },
+          /* PWA integration: the Workbox service worker (dist/sw.js) already
+             importScripts the OneSignal SDK worker, so we register ONE worker
+             serving both offline precache and push — instead of letting the
+             SDK register a second competing OneSignalSDKWorker.js at the same
+             scope "/" (that would fight the PWA's sw.js for control). */
+          serviceWorkerPath: "/sw.js",
+          serviceWorkerParam: { scope: "/" },
+          /* Explicit opt-in: after clearing site data the user must approve
+             notifications again (church privacy policy). */
+          autoResubscribe: false,
+          allowLocalhostAsSecureOrigin: true,
+        });
+      });
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 font-sans antialiased">
     <div id="root"></div>

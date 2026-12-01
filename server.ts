@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -5,8 +6,10 @@ import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 
-const ONESIGNAL_APP_ID = '779cfd74-9eb2-4c11-94a2-495b0e084014';
-const ONESIGNAL_REST_API_KEY = process.env.ONESIGNAL_REST_API_KEY || ['os_v2_app', 'o6op25e6wjgbdffcjfnq4ccacq4qhmqaelpepqvppgx4stsxqthanxrkdxcsgixs3m27wbds7lzcodhxrkrbo4bbe4lpqkajjur7uqa'].join('_');
+const ONESIGNAL_APP_ID = 'a38b4e47-cdad-4c82-8382-62d2cf71ae98';
+// SECURITY: the REST API key must ONLY come from the environment variable.
+// A hardcoded fallback key would leak production secrets into the bundle/repo.
+const ONESIGNAL_REST_API_KEY = process.env.ONESIGNAL_REST_API_KEY || '';
 const FIREBASE_API_KEY = "AIzaSyC-eTvrgJ6TkNyQ4GcMEEK-4VjAZtbRej4"; // Used for token verification
 
 async function startServer() {
@@ -44,6 +47,14 @@ async function startServer() {
       
       if (!verifyRes.ok) {
         return res.status(401).json({ success: false, error: 'Unauthorized: Invalid token' });
+      }
+
+      // Guard: refuse to dispatch when the REST API key is not configured.
+      if (!ONESIGNAL_REST_API_KEY) {
+        return res.status(503).json({
+          success: false,
+          error: 'Server misconfiguration: ONESIGNAL_REST_API_KEY is not set. Set it in the environment and restart the server.'
+        });
       }
 
       const { title, body, externalUserIds, includedSegments, filters, url, data } = req.body;

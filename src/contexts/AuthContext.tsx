@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useRef, ReactNode } from 'react';
 import { 
   signInWithEmailAndPassword, 
   signOut, 
@@ -31,6 +31,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userData, setUserData] = useState<UserData | null>(null);
   const [loading, setLoading] = useState(true);
+  // `initializing` is true ONLY until the first auth-state resolution.
+  // (Toggling `loading` during login()/logout() used to unmount the whole
+  // app tree — which wiped the Login page's error state on failed logins.)
+  const [initializing, setInitializing] = useState(true);
+  const didInitRef = useRef(false);
 
   // Hardened Admin Role check using Firestore 'admin' collection and verified user role
   const verifyIsAdmin = async (username: string, email: string): Promise<boolean> => {
@@ -161,6 +166,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUserData(null);
       }
       setLoading(false);
+      // Flip the gate exactly once — after the FIRST auth resolution the
+      // tree stays mounted for the whole session (no remount flashes).
+      if (!didInitRef.current) {
+        didInitRef.current = true;
+        setInitializing(false);
+      }
     });
 
     return unsubscribe;
@@ -202,7 +213,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   return (
     <AuthContext.Provider value={{ currentUser, userData, loading, login, logout, reloadUserData }}>
-      {!loading && children}
+      {!initializing && children}
     </AuthContext.Provider>
   );
 };

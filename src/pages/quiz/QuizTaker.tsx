@@ -329,7 +329,7 @@ export const QuizTaker = () => {
         if (pointsAwarded > 0) {
           const now = new Date();
           const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-          await addDoc(collection(db, 'point_logs'), {
+          await addDoc(collection(db, 'points_log'), {
             deaconId: userData.id,
             reason: `اجتياز اختبار: ${quiz.title}`,
             points: pointsAwarded,
