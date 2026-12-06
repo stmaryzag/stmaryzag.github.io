@@ -440,12 +440,8 @@ export const DeaconDashboard = () => {
             const topParticipants = await Promise.all(participants.slice(0, 3).map(async (p) => {
               let gName = p.groupId;
               try {
-                const gSnap1 = await getDoc(doc(db, 'chorus_groups', p.groupId));
-                if (gSnap1.exists()) gName = (gSnap1.data() as any).name || p.groupId;
-                else {
-                  const gSnap2 = await getDoc(doc(db, 'groups', p.groupId));
-                  if (gSnap2.exists()) gName = (gSnap2.data() as any).name || p.groupId;
-                }
+                const gSnap2 = await getDoc(doc(db, 'groups', p.groupId));
+                if (gSnap2.exists()) gName = (gSnap2.data() as any).name || p.groupId;
               } catch { /* keep id */ }
               return { groupId: p.groupId, groupName: gName, score: p.score || 0, rank: participants.indexOf(p) + 1 };
             }));

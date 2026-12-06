@@ -17,7 +17,7 @@ import { db } from '../../lib/firebase';
 import {
   Home, User, Bell, LogOut, Shield, UserCheck, Trophy, BookOpen, FileQuestion,
   Settings, Menu, X, ChevronDown, Sparkles, Layers, Crown, Users as UsersIcon,
-  Search, type LucideIcon,
+  type LucideIcon,
 } from 'lucide-react';
 import clsx from 'clsx';
 import type { Role } from '../../types';
@@ -112,7 +112,6 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/afetqad': 'أفإقاد',
   '/admin/hall-of-fame': 'قاعة الشرف',
   '/admin/reports': 'التقارير',
-  '/admin': 'لوحة الإدارة',
 };
 
 const SIDEBAR_WIDTH = 'md:ml-[260px]';
@@ -408,17 +407,6 @@ export const AppLayout = () => {
             <p className="text-[11px] text-slate-400 font-medium">
               أهلاً، {userData?.fullName?.split(' ')[0] || 'شماس'} 👋
             </p>
-          </div>
-
-          {/* Cosmetic search */}
-          <div className="relative w-72 max-w-[40vw]">
-            <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
-            <input
-              type="text"
-              placeholder="ابحث في التطبيق..."
-              className="input-premium !py-2 !ps-9 text-sm"
-              aria-label="بحث"
-            />
           </div>
 
           {/* Quick bell shortcut */}

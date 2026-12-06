@@ -14,7 +14,6 @@ import {
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { StudyMaterial, StudySubject, ChorusGroup } from '../../types';
-import { initDefaultChoruses } from '../../lib/chorusHelper';
 import {
   BookOpen, Music, FileText, Plus, Trash2, Pencil, Play, Pause,
   ExternalLink, Video, Download, ListFilter, Search, LoaderCircle,
@@ -134,20 +133,11 @@ export const StudyMaterials: React.FC = () => {
   // EFFECTS — Firestore subscriptions
   // ===========================================================================
 
-  // Bootstrap chorus_groups on mount if empty + live-subscribe thereafter.
+  // Live-subscribe to the khorus list (single `groups` collection).
+  // Seeding of the default khoruses is centralized (GroupContext / ManageGroups).
   useEffect(() => {
-    // Seed defaults first if Firestore is empty.
-    (async () => {
-      try {
-        const seeded = await initDefaultChoruses();
-        if (seeded.length) setChoruses(prev => (prev.length ? prev : seeded));
-      } catch (e) {
-        console.warn('initDefaultChoruses failed', e);
-      }
-    })();
-
     const unsub = onSnapshot(
-      collection(db, 'chorus_groups'),
+      collection(db, 'groups'),
       (snap) => {
         if (!snap.empty) {
           const list = snap.docs
@@ -156,7 +146,7 @@ export const StudyMaterials: React.FC = () => {
           setChoruses(list);
         }
       },
-      (err) => console.warn('chorus_groups snapshot error', err)
+      (err) => console.warn('groups snapshot error', err)
     );
     return () => unsub();
   }, []);

@@ -1,12 +1,12 @@
 // ============================================================================
-// ChorusGroup helpers — defaults, bootstrap, and conversions.
-// Default choruses requested by the user (updated 2/12/2026):
+// ChorusGroup helpers — defaults & bootstrap.
+// The church uses EXACTLY three choruses (خورس):
 //   الخورس الحادي عشر (11), الخورس الثاني عشر (12), الخورس الثالث عشر (13).
-// The same three choruses are seeded into BOTH collections with identical ids:
-//   - `chorus_groups` — oppo features (ChorusAdminDashboard, StudyMaterials,
-//     Quizzes …)
-//   - `groups`        — foundation pages (GroupSwitcher, ManageUsers,
-//     ManageLevels, ManageActivities, HallOfFame, Competitions …)
+//
+// SINGLE SOURCE OF TRUTH: the Firestore collection `groups`.
+// (The old dual-collection mirror `chorus_groups` + `groups` was removed —
+// it was the root cause of "a chorus exists here but is missing there":
+// partial writes failed silently under the security rules.)
 // ============================================================================
 
 import { collection, doc, getDocs, setDoc, query, orderBy, where, deleteDoc } from 'firebase/firestore';
@@ -50,51 +50,48 @@ const isGroupUnused = async (groupId: string): Promise<boolean> => {
   }
 };
 
+/** Read the current chorus list from the single `groups` collection. */
+const readChoruses = async (): Promise<ChorusGroup[] | null> => {
+  try {
+    const q = query(collection(db, 'groups'), orderBy('order', 'asc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map(d => ({ id: d.id, ...d.data() } as ChorusGroup));
+  } catch {
+    return null;
+  }
+};
+
 /**
- * Initialize the three default choruses (11 / 12 / 13) in Firestore.
+ * Initialize the three default choruses (11 / 12 / 13) in Firestore (`groups`).
  * Idempotent and migration-aware:
- *   1. Creates any missing default chorus in `chorus_groups`.
- *   2. Mirrors the same docs into the `groups` collection (same ids) so the
- *      foundation pages (switcher, users, levels, activities…) see them.
- *   3. Removes the deprecated defaults (chorus_9 / 10 / 14) from BOTH
- *      collections — but only when no user is assigned to them.
- * Returns the final chorus list from `chorus_groups`.
+ *   1. Creates any missing default chorus (merge keeps any adminIds /
+ *      servantIds an admin may already have configured).
+ *   2. Removes the deprecated defaults (chorus_9 / 10 / 14) from BOTH the
+ *      `groups` collection and the retired `chorus_groups` mirror — but only
+ *      when no user is assigned to them.
+ * Returns the final chorus list from `groups`.
  */
 export const initDefaultChoruses = async (): Promise<ChorusGroup[]> => {
   const now = new Date().toISOString();
 
-  // Read-first: even callers without write permission (regular deacons on
-  // StudyMaterials / Quizzes pages) still get the REAL chorus list.
-  const readChoruses = async (): Promise<ChorusGroup[] | null> => {
-    try {
-      const q = query(collection(db, 'chorus_groups'), orderBy('order', 'asc'));
-      const snapshot = await getDocs(q);
-      return snapshot.docs.map(d => ({ id: d.id, ...d.data() } as ChorusGroup));
-    } catch {
-      return null;
-    }
-  };
-
   try {
-    // --- 1. upsert the three defaults into chorus_groups (merge keeps any
+    // --- 1. upsert the three defaults into `groups` (merge keeps any
     //        adminIds / servantIds an admin may already have configured). ---
     for (const chorus of DEFAULT_CHORUS_GROUPS) {
       try {
-        await setDoc(doc(db, 'chorus_groups', chorus.id), { ...chorus, createdAt: now }, { merge: true });
-        // --- 2. mirror into `groups` with the SAME id so foundation pages
-        //        (GroupSwitcher, ManageUsers, HallOfFame, …) resolve the name. ---
         await setDoc(doc(db, 'groups', chorus.id), { ...chorus, createdAt: now }, { merge: true });
       } catch { /* caller lacks write permission — read-only below */ }
     }
 
-    // --- 3. cleanup deprecated defaults (only when unused by any user). ---
+    // --- 2. cleanup deprecated defaults (only when unused by any user),
+    //        from `groups` AND from the retired `chorus_groups` mirror. ---
     for (const oldId of DEPRECATED_DEFAULT_CHORUS_IDS) {
       try {
         if (await isGroupUnused(oldId)) {
-          try { await deleteDoc(doc(db, 'chorus_groups', oldId)); } catch { /* permission or missing */ }
           try { await deleteDoc(doc(db, 'groups', oldId)); } catch { /* permission or missing */ }
+          try { await deleteDoc(doc(db, 'chorus_groups', oldId)); } catch { /* permission or missing */ }
         } else {
-          console.warn(`initDefaultChoruses: khorus "${oldId}" still has members — kept as-is (assign its members elsewhere, then delete it from ManageGroups).`);
+          console.warn(`initDefaultChoruses: khorus "${oldId}" still has members — kept as-is (assign its members elsewhere, then delete it from إدارة المجاميع).`);
         }
       } catch { /* skip cleanup on failure */ }
     }

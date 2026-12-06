@@ -3,6 +3,7 @@ import {
   setDoc, updateDoc, deleteDoc 
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { getActiveGroupId } from '../lib/groups';
 import { getSystemSettings } from './systemSettings';
 
 /**
@@ -101,6 +102,17 @@ export async function awardAfteqadPointsOnAttendance(
       const callerId = assignData.callerId;
       if (!callerId) continue;
 
+      // Resolve the caller's own group so the points_log entry carries the
+      // same groupId the deacon's own dashboard computes — leaderboards that
+      // filter points_log by groupId must not silently drop afteqad rewards.
+      let callerGroupId = '';
+      try {
+        const callerSnap = await getDoc(doc(db, 'users', callerId));
+        callerGroupId = (callerSnap.data() as any)?.groupId || getActiveGroupId();
+      } catch {
+        callerGroupId = getActiveGroupId();
+      }
+
       const uniqueRewardId = `afteqad_reward_${assignDoc.id}_${attendedDeaconId}`;
       const rewardReason = `مكافأة نجاح افتقاد الشماس (${attendedDeaconName}) وحضوره القداس ✨`;
 
@@ -115,7 +127,8 @@ export async function awardAfteqadPointsOnAttendance(
         source: 'afteqad_reward',
         afetqadAssignmentId: assignDoc.id,
         targetDeaconId: attendedDeaconId,
-        attendanceDate: attendanceDateStr
+        attendanceDate: attendanceDateStr,
+        groupId: callerGroupId
       });
 
       // 3. Mark the assignment as rewarded

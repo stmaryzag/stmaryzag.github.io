@@ -249,17 +249,14 @@ export const FastAttendance = () => {
           setSuccessMsg(`تم تسجيل حضور ${deacon.fullName} (+${activeActivity.defaultPoints} نقطة)`);
         }
       } else {
-        // Unmark: Delete attendance record in Firestore and remove/deduct points.
-        // Use explicit error logging instead of swallowing silently.
+        // Unmark: delete the deterministic attendance + points docs. Errors
+        // propagate to the outer try/catch (which alerts the user) — the
+        // success UI only updates when the deletes actually succeeded.
         const uniqueRecordId = `${deacon.id}_${activeActivity.id}_${selectedDate}`;
         const uniquePointsId = `att_pt_${deacon.id}_${activeActivity.id}_${selectedDate}`;
-        
-        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch((err) => {
-          console.error('FastAttendance: failed to delete attendance record', err);
-        });
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch((err) => {
-          console.error('FastAttendance: failed to delete points log', err);
-        });
+
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId));
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
         
         // Revert any Afteqad points awarded to callers
         await revertAfteqadPointsOnAttendanceCancel(deacon.id, selectedDate);
@@ -386,12 +383,9 @@ export const FastAttendance = () => {
         const uniqueRecordId = `${d.id}_${activeActivity.id}_${selectedDate}`;
         const uniquePointsId = `att_pt_${d.id}_${activeActivity.id}_${selectedDate}`;
 
-        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch((err) => {
-          console.error('FastAttendance: bulk delete attendance record failed', err);
-        });
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch((err) => {
-          console.error('FastAttendance: bulk delete points log failed', err);
-        });
+        // Errors propagate to the outer try/catch (which alerts the user).
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId));
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
 
         // Revert any Afteqad rewards that were triggered by the now-cancelled attendance
         await revertAfteqadPointsOnAttendanceCancel(d.id, selectedDate);

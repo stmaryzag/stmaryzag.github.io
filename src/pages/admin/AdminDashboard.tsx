@@ -831,14 +831,6 @@ export const AdminDashboard = () => {
               </button>
             </div>
           </div>
-
-          {/* Stat cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:max-w-2xl w-full">
-            <StatCard icon={Users} label="إجمالي الحسابات" value={stats.totalAccounts} gradient="from-blue-500 to-indigo-600" delay={0} />
-            <StatCard icon={UserCheck} label="شمامسة نشطون" value={stats.activeDeacons} gradient="from-emerald-500 to-teal-600" delay={0.05} />
-            <StatCard icon={CreditCard} label="اشتراكات مدفوعة" value={stats.paidSubsThisMonth} gradient="from-amber-500 to-yellow-600" delay={0.1} />
-            <StatCard icon={Clock} label="طلبات بانتظار المراجعة" value={stats.pendingReqCount} gradient="from-rose-500 to-pink-600" delay={0.15} />
-          </div>
         </div>
       </header>
 

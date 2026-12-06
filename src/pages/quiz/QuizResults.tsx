@@ -4,12 +4,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
-  doc, getDoc, collection, query, where, getDocs,
+  doc, getDoc, collection, query, where, getDocs, orderBy,
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { animateNumber, fireConfetti } from '../../lib/gamification';
-import { initDefaultChoruses } from '../../lib/chorusHelper';
 import {
   Quiz, QuizSubmission, QuizSubmissionAnswer, QuizQuestion, ChorusGroup,
 } from '../../types';
@@ -185,11 +184,18 @@ export const QuizResults: React.FC = () => {
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
 
-  // ---- Load choruses (for group name lookups) ----
+  // ---- Load choruses (for group name lookups) from the single `groups`
+  //      collection — no auto-seeding here; seeding is centralized
+  //      (GroupContext / ManageGroups). ----
   useEffect(() => {
-    initDefaultChoruses()
-      .then(setChoruses)
-      .catch((err) => console.warn('QuizResults: chorus init failed', err));
+    let mounted = true;
+    getDocs(query(collection(db, 'groups'), orderBy('order', 'asc')))
+      .then((snap) => {
+        if (!mounted) return;
+        setChoruses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChorusGroup, 'id'>) })));
+      })
+      .catch((err) => console.warn('QuizResults: groups load failed', err));
+    return () => { mounted = false; };
   }, []);
 
   // ---- Load quiz + submissions ----

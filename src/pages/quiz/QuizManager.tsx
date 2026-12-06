@@ -4,12 +4,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  collection, onSnapshot, deleteDoc, updateDoc, doc, query, orderBy, where,
+  collection, onSnapshot, deleteDoc, updateDoc, doc, query, orderBy, where, getDocs,
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { resolveEffectiveGroupId } from '../../lib/groups';
-import { initDefaultChoruses } from '../../lib/chorusHelper';
 import {
   Quiz, QuizSubmission, ChorusGroup, StudySubject,
 } from '../../types';
@@ -101,12 +100,18 @@ export const QuizManager: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'createdDesc' | 'endAsc'>('createdDesc');
 
-  // ---- Load choruses (for the group filter dropdown) ----
+  // ---- Load choruses (for the group filter dropdown) from the single
+  //      `groups` collection — no auto-seeding here; seeding is centralized
+  //      (GroupContext / ManageGroups). ----
   useEffect(() => {
     let mounted = true;
-    initDefaultChoruses()
-      .then((list) => { if (mounted) setChoruses(list); })
-      .catch((err) => console.warn('QuizManager: chorus init failed', err));
+    getDocs(query(collection(db, 'groups'), orderBy('order', 'asc')))
+      .then((snap) => {
+        if (!mounted) return;
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChorusGroup, 'id'>) }));
+        setChoruses(list);
+      })
+      .catch((err) => console.warn('QuizManager: groups load failed', err));
     return () => { mounted = false; };
   }, []);
 

@@ -12,7 +12,6 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useGroup } from '../../contexts/GroupContext';
 import { computeLevel, fireConfetti, computeTotalXP, BADGES } from '../../lib/gamification';
-import { initDefaultChoruses } from '../../lib/chorusHelper';
 import { resolveEffectiveGroupId } from '../../lib/groups';
 import { createAuthUser } from '../../lib/adminAuth';
 import { sendOneSignalPush } from '../../utils/onesignal';
@@ -135,6 +134,8 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
 
   const [deacons, setDeacons] = useState<UserData[]>([]);
   const [servants, setServants] = useState<UserData[]>([]);
+  // Parents of this chorus's deacons — used for the broadcast audience options.
+  const [parents, setParents] = useState<UserData[]>([]);
   const [activities, setActivities] = useState<ActivityType[]>([]);
   const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionRecord>>({});
   const [studyMaterials, setStudyMaterials] = useState<StudyMaterial[]>([]);
@@ -201,31 +202,23 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
   }, [allChoruses, selectedChorusId, activeGroup]);
 
   // -------------------------------------------------------------------
-  // Bootstrap choruses if the collection is empty
+  // Live chorus list — read ONLY from the single `groups` collection.
+  // (The legacy `chorus_groups` mirror is retired/read-only. Seeding of the
+  // default choruses is centralized in GroupContext on admin/assistant login
+  // plus a button in إدارة المجاميع — no auto-seed happens here.)
   // -------------------------------------------------------------------
   useEffect(() => {
     const unsub = onSnapshot(
-      collection(db, 'chorus_groups'),
-      async (snap) => {
-        if (snap.empty) {
-          try {
-            const seeded = await initDefaultChoruses();
-            const sorted = [...seeded].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
-            setAllChoruses(sorted);
-          } catch (e) {
-            console.warn('initDefaultChoruses failed:', e);
-            setAllChoruses([]);
-          }
-        } else {
-          const list = snap.docs
-            .map(d => ({ id: d.id, ...(d.data() as Omit<ChorusGroup, 'id'>) }))
-            .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
-          setAllChoruses(list);
-        }
+      collection(db, 'groups'),
+      (snap) => {
+        const list = snap.docs
+          .map(d => ({ id: d.id, ...(d.data() as Omit<ChorusGroup, 'id'>) }))
+          .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+        setAllChoruses(list);
         setChorusesBootstrapped(true);
       },
       (err) => {
-        console.error('chorus_groups subscription error:', err);
+        console.error('groups subscription error:', err);
         setChorusesBootstrapped(true);
       },
     );
@@ -405,6 +398,31 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
   }, [selectedChorusId, currentMonthKey]);
 
   // -------------------------------------------------------------------
+  // Parents linked to this chorus's deacons — used by the broadcast audience
+  // options (أولياء الأمور / الجميع). Linkage: role 'parent' users whose
+  // parentOfDeaconId points at a deacon of this chorus (legacy fallback:
+  // username p_<deaconUsername>, same resolution ParentDashboard uses).
+  // -------------------------------------------------------------------
+  useEffect(() => {
+    const qParents = query(collection(db, 'users'), where('role', '==', 'parent'));
+    const unsubParents = onSnapshot(qParents, (snap) => {
+      setParents(snap.docs.map(d => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as UserData));
+    }, (err) => {
+      console.error('parents subscription error:', err);
+    });
+    return () => unsubParents();
+  }, []);
+
+  const linkedParents = useMemo(() => {
+    const deaconIds = new Set(deacons.map(d => d.id));
+    const deaconUsernames = new Set(deacons.map(d => d.username).filter(Boolean));
+    return parents.filter(p =>
+      (p.parentOfDeaconId && deaconIds.has(p.parentOfDeaconId)) ||
+      (p.username && deaconUsernames.has(String(p.username).replace(/^p_/, ''))),
+    );
+  }, [parents, deacons]);
+
+  // -------------------------------------------------------------------
   // Today's attendance for the selected activity (chorus-scoped)
   // -------------------------------------------------------------------
   useEffect(() => {
@@ -575,8 +593,9 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
       } else {
         const uniqueRecordId = `${deacon.id}_${selectedActivityId}_${selectedDate}`;
         const uniquePointsId = `att_pt_${deacon.id}_${selectedActivityId}_${selectedDate}`;
-        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch(err => console.error(err));
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch(err => console.error(err));
+        // Errors propagate to the outer try/catch so failures are surfaced.
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId));
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
 
         // Cleanup any legacy (random-id) duplicates
         const qAtt = query(
@@ -677,8 +696,9 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
       for (const d of recorded) {
         const uniqueRecordId = `${d.id}_${selectedActivityId}_${selectedDate}`;
         const uniquePointsId = `att_pt_${d.id}_${selectedActivityId}_${selectedDate}`;
-        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId)).catch(err => console.error(err));
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch(err => console.error(err));
+        // Errors propagate to the outer try/catch so failures are surfaced.
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId));
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
       }
       setAttendanceMap(prev => {
         const next = { ...prev };
@@ -721,7 +741,9 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
       }, { merge: true });
 
       if (newPaid) {
-        const uniquePointsId = `sub_pt_${deacon.id}_${currentMonthKey}`;
+        // Unified deterministic id (same convention as ManageSubscriptions /
+        // AssistantDashboard): sub_points_${deaconId}_${monthKey}
+        const uniquePointsId = `sub_points_${deacon.id}_${currentMonthKey}`;
         await setDoc(doc(db, 'points_log', uniquePointsId), {
           deaconId: deacon.id,
           reason: `سداد اشتراك شهر ${currentMonthKey} (${amount} ج)`,
@@ -734,9 +756,32 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
         });
         setSuccessMsg(`تم تسجيل سداد اشتراك ${deacon.fullName} (+${subPoints} نقطة) 💳`);
       } else {
-        // Revert the subscription reward points
-        const uniquePointsId = `sub_pt_${deacon.id}_${currentMonthKey}`;
-        await deleteDoc(doc(db, 'points_log', uniquePointsId)).catch(err => console.error(err));
+        // Revert the subscription reward points — unified deterministic id
+        // (sub_points_${deaconId}_${monthKey}).
+        const uniquePointsId = `sub_points_${deacon.id}_${currentMonthKey}`;
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
+
+        // Legacy fallback: also remove older `sub_pt_`/random-id reward docs for
+        // this deacon + month (written before the id convention was unified) so
+        // stale +300 entries can't linger. Warn-only — never blocks the flow.
+        try {
+          const qLegacy = query(
+            collection(db, 'points_log'),
+            where('deaconId', '==', deacon.id),
+            where('type', '==', 'subscription_reward'),
+          );
+          const legacySnap = await getDocs(qLegacy);
+          for (const d of legacySnap.docs) {
+            if (d.id === uniquePointsId) continue;
+            const data = d.data() as { monthKey?: string };
+            if (data.monthKey === currentMonthKey) {
+              await deleteDoc(doc(db, 'points_log', d.id));
+            }
+          }
+        } catch (e) {
+          console.warn('ChorusAdminDashboard: legacy subscription-points cleanup failed:', e);
+        }
+
         setSuccessMsg(`تم إلغاء سداد اشتراك ${deacon.fullName}.`);
       }
       setTimeout(() => setSuccessMsg(''), 3000);
@@ -842,25 +887,25 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
     setErrorMsg('');
 
     try {
-      // Save to the notifications_inbox collection for each deacon in this chorus
-      const targetDeaconIds = deacons.map(d => d.id).filter(Boolean);
+      // Resolve the selected audience into a concrete recipient id list:
+      //   deacons → this chorus's deacons
+      //   parents → the parent users linked to those deacons (parentOfDeaconId,
+      //             falling back to the legacy p_<deaconUsername> convention)
+      //   all     → deacons + parents
+      const deaconIds = deacons.map(d => d.id).filter(Boolean);
+      const parentIdList = linkedParents.map(p => p.id).filter(Boolean);
+      const recipientIds =
+        broadcastAudience === 'deacons' ? deaconIds :
+        broadcastAudience === 'parents' ? parentIdList :
+        Array.from(new Set([...deaconIds, ...parentIdList]));
+      const audienceLabel =
+        broadcastAudience === 'parents' ? 'ولي أمر' :
+        broadcastAudience === 'all' ? 'مستلم' : 'شماس';
 
-      // Persist a copy to the chorus notifications log
-      await addDoc(collection(db, 'notifications'), {
-        title: broadcastTitle.trim(),
-        body: broadcastMessage.trim(),
-        audience: broadcastAudience,
-        groupId: selectedChorusId,
-        groupName: currentChorus.name,
-        createdAt: new Date().toISOString(),
-        senderId: userData?.id,
-        senderName: userData?.fullName || 'أدمن الخورس',
-      });
-
-      // Push notification via OneSignal — use externalUserIds for deacons.
-      if (targetDeaconIds.length > 0) {
+      // Push notification via OneSignal to every resolved recipient.
+      if (recipientIds.length > 0) {
         const result = await sendOneSignalPush({
-          externalUserIds: targetDeaconIds,
+          externalUserIds: recipientIds,
           title: broadcastTitle.trim(),
           body: broadcastMessage.trim(),
           data: {
@@ -870,8 +915,10 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
           },
         });
 
-        // Also save to each deacon's notifications_inbox for in-app feed.
-        const inboxPromises = targetDeaconIds.map(did =>
+        // Also save to each recipient's notifications_inbox for the in-app
+        // feed. Count failures so the final message can report them.
+        let inboxFailed = 0;
+        await Promise.all(recipientIds.map(did =>
           addDoc(collection(db, 'notifications_inbox'), {
             userId: did,
             title: broadcastTitle.trim(),
@@ -880,17 +927,26 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
             read: false,
             createdAt: new Date().toISOString(),
             groupId: selectedChorusId,
-          }).catch(err => console.error(`inbox write failed for ${did}:`, err)),
-        );
-        await Promise.all(inboxPromises);
+          }).catch(err => {
+            inboxFailed += 1;
+            console.error(`inbox write failed for ${did}:`, err);
+          }),
+        ));
 
+        const totalRecipients = recipientIds.length;
+        const deliveredCount = totalRecipients - inboxFailed;
+        const countPhrase = inboxFailed > 0 ? `${deliveredCount} من ${totalRecipients}` : `${totalRecipients}`;
         if (result) {
-          setSuccessMsg(`تم إرسال الإشعار إلى ${targetDeaconIds.length} شماس في ${currentChorus.name} 🔔`);
+          setSuccessMsg(`تم إرسال الإشعار إلى ${countPhrase} ${audienceLabel} في ${currentChorus.name} 🔔`);
         } else {
-          setSuccessMsg(`تم حفظ الإشعار لـ ${targetDeaconIds.length} شماس (قد يتأخر وصول الإشعار الفوري).`);
+          setSuccessMsg(`تم حفظ الإشعار لـ ${countPhrase} ${audienceLabel} (قد يتأخر وصول الإشعار الفوري).`);
         }
       } else {
-        setSuccessMsg('لا يوجد شمامسة في هذا الخورس لإرسال الإشعار لهم.');
+        setSuccessMsg(
+          broadcastAudience === 'parents'
+            ? 'لا يوجد أولياء أمور مرتبطون بشمامسة هذا الخورس لإرسال الإشعار لهم.'
+            : 'لا يوجد شمامسة في هذا الخورس لإرسال الإشعار لهم.',
+        );
       }
 
       setBroadcastTitle('');
@@ -2117,7 +2173,7 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
               <div>
                 <h3 className="font-bold text-white text-base">بث إشعار إلى {currentChorus.name}</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  سيصل الإشعار لجميع {deacons.length} شماس في هذا الخورس
+                  سيصل الإشعار حسب الجمهور المختار: {deacons.length} شماس و{linkedParents.length} ولي أمر مرتبط في هذا الخورس
                 </p>
               </div>
             </div>
@@ -2152,8 +2208,8 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     { key: 'deacons' as const, label: 'الشمامسة فقط', count: deacons.length },
-                    { key: 'parents' as const, label: 'أولياء الأمور', count: 0 },
-                    { key: 'all' as const, label: 'الجميع', count: deacons.length },
+                    { key: 'parents' as const, label: 'أولياء الأمور', count: linkedParents.length },
+                    { key: 'all' as const, label: 'الجميع', count: deacons.length + linkedParents.length },
                   ].map(opt => (
                     <button
                       key={opt.key}
@@ -2176,7 +2232,7 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
               <div className="pt-4 border-t border-white/10 flex items-center justify-between">
                 <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                  يتم إرسال الإشعار فوراً لجميع أجهزة الشمامسة المسجّلة
+                  يتم الإرسال فوراً للجمهور المختار — الشمامسة وأولياء الأمور المرتبطون بهم
                 </p>
                 <button
                   type="submit"

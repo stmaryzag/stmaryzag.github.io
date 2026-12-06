@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { User, Phone, Shield, Lock, CheckCircle, AlertCircle, RefreshCw, Camera, Upload, MapPin, Download, Layers, Info } from 'lucide-react';
+import { User, Phone, Shield, Lock, CheckCircle, AlertCircle, RefreshCw, Camera, Upload, MapPin, Download, Layers, Info, Loader2 } from 'lucide-react';
 import { updatePassword } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { compressImage } from '../utils/image';
 import { resolveEffectiveGroupId } from '../lib/groups';
+import type { UserData } from '../types';
 
 interface AdminGroupInfo {
   id: string;
@@ -16,7 +18,59 @@ interface AdminGroupInfo {
 
 export const Profile = () => {
   const { currentUser, userData, reloadUserData } = useAuth();
+  const [searchParams] = useSearchParams();
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // ---- Viewing another user's profile (e.g. ChorusAdminDashboard links to
+  //      /profile?userId=...). Only admins / assistants / chorus_admins may
+  //      view someone else's profile; everyone else sees their own. ----
+  const userIdParam = (searchParams.get('userId') || '').trim();
+  const canViewOthers =
+    userData?.role === 'admin' ||
+    userData?.role === 'assistant' ||
+    userData?.role === 'chorus_admin';
+  const viewingOther = !!(userIdParam && canViewOthers && userIdParam !== userData?.id);
+
+  const [viewedUser, setViewedUser] = useState<UserData | null>(null);
+  const [viewLoading, setViewLoading] = useState(false);
+  const [viewError, setViewError] = useState('');
+
+  // Fetch the requested user's doc (read-only view of their profile).
+  useEffect(() => {
+    if (!viewingOther) {
+      setViewedUser(null);
+      setViewError('');
+      return;
+    }
+    let cancelled = false;
+    setViewLoading(true);
+    setViewError('');
+    (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'users', userIdParam));
+        if (cancelled) return;
+        if (!snap.exists()) {
+          setViewedUser(null);
+          setViewError('لم يتم العثور على بيانات هذا المستخدم.');
+          return;
+        }
+        setViewedUser({ id: snap.id, ...(snap.data() as Omit<UserData, 'id'>) } as UserData);
+      } catch (err) {
+        console.error('Profile: failed to fetch viewed user:', err);
+        if (!cancelled) {
+          setViewedUser(null);
+          setViewError('تعذر تحميل بيانات هذا المستخدم. حاول مرة أخرى.');
+        }
+      } finally {
+        if (!cancelled) setViewLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [viewingOther, userIdParam]);
+
+  // The profile currently displayed — the viewed user's doc (read-only) or
+  // the logged-in user's own data.
+  const profileData = viewingOther ? viewedUser : userData;
 
   const [newPassword, setNewPassword] = useState('');
   const [phone, setPhone] = useState(userData?.ownPhone || '');
@@ -40,12 +94,18 @@ export const Profile = () => {
     setPhotoBase64(userData?.photoUrl || '');
   }, [userData?.id, userData?.ownPhone, userData?.address, userData?.photoUrl]);
 
-  // Fetch the user's primary group name.
+  // Fetch the displayed user's primary group name — for the own profile the
+  // effective group (admins use the switcher's active group; deacons/parents
+  // their own groupId), for a viewed user their own group.
   useEffect(() => {
     let cancelled = false;
     const fetchPrimaryGroup = async () => {
-      if (!userData) return;
-      const gid = resolveEffectiveGroupId(userData);
+      const target = viewingOther ? viewedUser : userData;
+      if (!target) {
+        setPrimaryGroupName('');
+        return;
+      }
+      const gid = resolveEffectiveGroupId(target);
       if (!gid) return;
       try {
         const snap = await getDoc(doc(db, 'groups', gid));
@@ -63,7 +123,7 @@ export const Profile = () => {
     };
     fetchPrimaryGroup();
     return () => { cancelled = true; };
-  }, [userData]);
+  }, [viewingOther, viewedUser, userData]);
 
   // For admins, list all groups they manage (from `adminOfGroupIds`).
   useEffect(() => {
@@ -240,53 +300,82 @@ export const Profile = () => {
     }
   };
 
+  // Photo shown in the header card — the viewed user's photo or the
+  // locally staged (compressed) photo of the logged-in user.
+  const displayPhoto = viewingOther ? (profileData?.photoUrl || '') : photoBase64;
+
+  if (viewingOther && viewLoading) {
+    return (
+      <div className="max-w-xl mx-auto py-20 text-center">
+        <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-600" />
+        <p className="text-sm text-slate-500 mt-3 font-bold">جاري تحميل بيانات المستخدم...</p>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-xl mx-auto space-y-6">
+      {/* Error while loading another user's profile */}
+      {viewError && (
+        <div className="p-4 rounded-2xl text-sm flex items-center gap-2 bg-red-50 text-red-700 border border-red-200">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>{viewError}</span>
+        </div>
+      )}
+
       <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 text-center">
         <div
-          onClick={() => fileInputRef.current?.click()}
-          className="w-24 h-24 mx-auto rounded-full bg-slate-100 flex items-center justify-center border-2 border-blue-500 overflow-hidden mb-3 relative group cursor-pointer"
+          onClick={() => { if (!viewingOther) fileInputRef.current?.click(); }}
+          className={`w-24 h-24 mx-auto rounded-full bg-slate-100 flex items-center justify-center border-2 border-blue-500 overflow-hidden mb-3 relative group ${viewingOther ? '' : 'cursor-pointer'}`}
         >
-          {compressing ? (
+          {!viewingOther && compressing ? (
             <RefreshCw className="w-8 h-8 text-blue-600 animate-spin" />
-          ) : photoBase64 ? (
+          ) : displayPhoto ? (
             <>
-              <img src={photoBase64} alt="profile" className="w-full h-full object-cover" />
-              <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                <Upload className="w-6 h-6 text-white" />
-              </div>
+              <img src={displayPhoto} alt="profile" className="w-full h-full object-cover" />
+              {!viewingOther && (
+                <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                  <Upload className="w-6 h-6 text-white" />
+                </div>
+              )}
             </>
           ) : (
             <>
               <User className="w-10 h-10 text-slate-400" />
-              <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                <Camera className="w-6 h-6 text-white" />
-              </div>
+              {!viewingOther && (
+                <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                  <Camera className="w-6 h-6 text-white" />
+                </div>
+              )}
             </>
           )}
         </div>
-        <input
-          type="file"
-          ref={fileInputRef}
-          onChange={handleFileChange}
-          accept="image/*"
-          className="hidden"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="text-xs font-bold text-blue-600 hover:text-blue-700 mb-2 inline-block"
-        >
-          تغيير الصورة الشخصية
-        </button>
+        {!viewingOther && (
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileChange}
+            accept="image/*"
+            className="hidden"
+          />
+        )}
+        {!viewingOther && (
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="text-xs font-bold text-blue-600 hover:text-blue-700 mb-2 inline-block"
+          >
+            تغيير الصورة الشخصية
+          </button>
+        )}
 
-        <h2 className="text-xl font-bold text-slate-800">{userData?.fullName || 'مستخدم'}</h2>
-        <p className="text-sm text-slate-500 mb-2">@{userData?.username || currentUser?.email}</p>
+        <h2 className="text-xl font-bold text-slate-800">{profileData?.fullName || 'مستخدم'}</h2>
+        <p className="text-sm text-slate-500 mb-2">@{profileData?.username || (viewingOther ? '—' : currentUser?.email)}</p>
 
         <div className="flex items-center justify-center gap-2 flex-wrap">
           <span className="inline-flex items-center gap-1 px-3 py-1 bg-blue-50 text-blue-700 font-bold rounded-full text-xs">
             <Shield className="w-3.5 h-3.5" />
-            {getRoleName(userData?.role)}
+            {getRoleName(profileData?.role)}
           </span>
           {primaryGroupName && (
             <span className="inline-flex items-center gap-1 px-3 py-1 bg-indigo-50 text-indigo-700 font-bold rounded-full text-xs">
@@ -296,8 +385,8 @@ export const Profile = () => {
           )}
         </div>
 
-        {/* Admins: list all groups they manage */}
-        {userData?.role === 'admin' && adminGroups.length > 0 && (
+        {/* Admins: list all groups they manage (own profile only) */}
+        {!viewingOther && userData?.role === 'admin' && adminGroups.length > 0 && (
           <div className="mt-3 pt-3 border-t border-slate-100">
             <p className="text-[11px] text-slate-500 font-bold mb-1.5">المجاميع التي تديرها ({adminGroups.length})</p>
             <div className="flex flex-wrap gap-1.5 justify-center">
@@ -327,6 +416,25 @@ export const Profile = () => {
         </div>
       )}
 
+      {/* Read-only contact info for the viewed user */}
+      {viewingOther && (
+        <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-4">
+          <h3 className="font-bold text-slate-800 flex items-center gap-2 text-base border-b pb-3">
+            <User className="w-5 h-5 text-blue-600" /> بيانات التواصل
+          </h3>
+          <div className="flex items-center gap-3 text-sm text-slate-700">
+            <Phone className="w-4 h-4 text-slate-400 shrink-0" />
+            <span dir="ltr" className="font-bold">{profileData?.ownPhone || 'غير مسجل'}</span>
+          </div>
+          <div className="flex items-center gap-3 text-sm text-slate-700">
+            <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+            <span className="font-bold">{profileData?.address || 'غير مسجل'}</span>
+          </div>
+        </div>
+      )}
+
+      {!viewingOther && (
+        <>
       <form onSubmit={handleUpdate} className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 space-y-4">
         <h3 className="font-bold text-slate-800 flex items-center gap-2 text-base border-b pb-3">
           <User className="w-5 h-5 text-blue-600" /> تعديل البيانات الشخصية
@@ -414,6 +522,8 @@ export const Profile = () => {
           تنزيل بياناتي (JSON)
         </button>
       </div>
+        </>
+      )}
     </div>
   );
 };

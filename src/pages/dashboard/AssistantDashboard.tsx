@@ -102,8 +102,10 @@ export const AssistantDashboard = () => {
   const [allAttendanceRecords, setAllAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [recentPointsLog, setRecentPointsLog] = useState<PointLog[]>([]);
   const [activeQuizzes, setActiveQuizzes] = useState<Quiz[]>([]);
-  const [subscriptionPoints, setSubscriptionPoints] = useState<number>(300);
-  const [subscriptionAmount, setSubscriptionAmount] = useState<number>(30);
+  // Legacy global system settings — used as a FALLBACK when the active group
+  // hasn't configured its own subscription values.
+  const [systemSubscriptionPoints, setSystemSubscriptionPoints] = useState<number>(300);
+  const [systemSubscriptionAmount, setSystemSubscriptionAmount] = useState<number>(30);
 
   const [selectedActivity, setSelectedActivity] = useState('');
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().slice(0, 10));
@@ -129,14 +131,19 @@ export const AssistantDashboard = () => {
   const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const currentMonthName = MONTH_NAMES_AR[now.getMonth()];
 
-  // ----------------------- System settings -----------------------
+  // ----------------------- System settings (fallback only) -----------------------
   useEffect(() => {
     const unsub = subscribeSystemSettings((cfg) => {
-      setSubscriptionPoints(cfg.subscriptionPoints ?? 300);
-      setSubscriptionAmount(cfg.subscriptionAmount ?? 30);
+      setSystemSubscriptionPoints(cfg.subscriptionPoints ?? 300);
+      setSystemSubscriptionAmount(cfg.subscriptionAmount ?? 30);
     });
     return () => unsub();
   }, []);
+
+  // Effective subscription config — PREFER the ACTIVE GROUP's settings, with
+  // the legacy global system_settings as fallback (mirrors ManageSubscriptions).
+  const subscriptionPoints: number = (activeGroup?.settings as any)?.subscriptionPoints ?? systemSubscriptionPoints;
+  const subscriptionAmount: number = (activeGroup?.settings as any)?.monthlySubscriptionAmount ?? systemSubscriptionAmount;
 
   // ----------------------- Group-scoped subscriptions -----------------------
   useEffect(() => {
@@ -291,7 +298,14 @@ export const AssistantDashboard = () => {
     try {
       if (!isAttended) {
         const recordDate = `${selectedDate}T${new Date().toTimeString().slice(0, 8)}Z`;
-        await addDoc(collection(db, 'attendance_records'), {
+        // Deterministic ids (FastAttendance convention) so every page awards
+        // and reverts the exact SAME docs:
+        //   attendance_records → ${deaconId}_${activityId}_${date}
+        //   points_log        → att_pt_${deaconId}_${activityId}_${date}
+        const uniqueRecordId = `${deacon.id}_${selectedActivity}_${selectedDate}`;
+        const uniquePointsId = `att_pt_${deacon.id}_${selectedActivity}_${selectedDate}`;
+
+        await setDoc(doc(db, 'attendance_records', uniqueRecordId), {
           deaconId: deacon.id,
           deaconName: deacon.fullName,
           activityTypeId: selectedActivity,
@@ -306,7 +320,7 @@ export const AssistantDashboard = () => {
           monthKey: currentMonthKey
         });
 
-        await addDoc(collection(db, 'points_log'), {
+        await setDoc(doc(db, 'points_log', uniquePointsId), {
           deaconId: deacon.id,
           activityTypeId: selectedActivity,
           reason: `حضور: ${activity?.name || 'نشاط'}`,
@@ -334,46 +348,42 @@ export const AssistantDashboard = () => {
           flashSuccess(`تم تسجيل حضور ${deacon.fullName} (+${points} نقطة) ✅`);
         }
       } else {
-        // Cancel attendance: delete matching records + revert afteqad rewards.
+        // Cancel attendance — delete the deterministic doc ids first (the same
+        // ids every page now uses), then sweep any legacy random-id duplicates.
+        const uniqueRecordId = `${deacon.id}_${selectedActivity}_${selectedDate}`;
+        const uniquePointsId = `att_pt_${deacon.id}_${selectedActivity}_${selectedDate}`;
+        await deleteDoc(doc(db, 'attendance_records', uniqueRecordId));
+        await deleteDoc(doc(db, 'points_log', uniquePointsId));
+        await revertAfteqadPointsOnAttendanceCancel(deacon.id, selectedDate);
+
+        // Legacy cleanup: delete older random-id attendance duplicates for
+        // this deacon + activity + date (written before ids were unified).
         const toDelete = allAttendanceRecords.filter(r => {
           const aId = (r as any).activityTypeId || (r as any).activityId;
           return r.deaconId === deacon.id && aId === selectedActivity && r.date?.startsWith(selectedDate);
         });
         for (const r of toDelete) {
-          if (r.id) await deleteDoc(doc(db, 'attendance_records', r.id));
+          if (r.id && r.id !== uniqueRecordId) await deleteDoc(doc(db, 'attendance_records', r.id));
         }
-        await revertAfteqadPointsOnAttendanceCancel(deacon.id, selectedDate);
 
-        // Delete matching points log entries
+        // Legacy cleanup: delete older random-id points duplicates for this
+        // deacon + activity + date (the deterministic ids make revert exact,
+        // so no compensating negative entry is needed anymore).
         const qPts = query(
           collection(db, 'points_log'),
           where('deaconId', '==', deacon.id),
           where('groupId', '==', activeGroupId)
         );
         const ptsSnap = await getDocs(qPts);
-        let deletedPoints = 0;
         for (const d of ptsSnap.docs) {
+          if (d.id === uniquePointsId) continue;
           const data = d.data() as PointLog;
           const matchesAct = (data as any).activityTypeId === selectedActivity
                           || (data.reason || '').includes(activity?.name || '@@@');
           const matchesDate = data.date && data.date.startsWith(selectedDate);
           if (matchesAct && matchesDate) {
-            deletedPoints += (data.points || 0);
             await deleteDoc(doc(db, 'points_log', d.id));
           }
-        }
-
-        if (deletedPoints === 0 && points > 0) {
-          await addDoc(collection(db, 'points_log'), {
-            deaconId: deacon.id,
-            activityTypeId: selectedActivity,
-            reason: `خصم لإلغاء حضور: ${activity?.name || 'نشاط'}`,
-            points: -points,
-            date: new Date().toISOString(),
-            addedBy: userData?.id,
-            monthKey: currentMonthKey,
-            groupId: activeGroupId
-          });
         }
 
         setAttendanceMap(prev => {
@@ -446,9 +456,10 @@ export const AssistantDashboard = () => {
       }, { merge: true });
 
       if (!isPaid) {
-        // Award subscription points
+        // Award subscription points — unified deterministic doc id so every
+        // page awards/reverts the SAME doc: sub_points_${deaconId}_${monthKey}
         if (subscriptionPoints > 0) {
-          await addDoc(collection(db, 'points_log'), {
+          await setDoc(doc(db, 'points_log', `sub_points_${deacon.id}_${currentMonthKey}`), {
             deaconId: deacon.id,
             reason: `سداد الاشتراك الشهري (${currentMonthKey})`,
             points: subscriptionPoints,
@@ -466,18 +477,30 @@ export const AssistantDashboard = () => {
         fireConfetti(40, 2500);
         flashSuccess(`تم تسجيل دفع ${subscriptionAmount} ج لـ ${deacon.fullName} (+${subscriptionPoints} نقطة) ✨`);
       } else {
-        // Revert subscription points
-        const qPts = query(
-          collection(db, 'points_log'),
-          where('deaconId', '==', deacon.id),
-          where('monthKey', '==', currentMonthKey),
-          where('groupId', '==', activeGroupId)
-        );
-        const ptsSnap = await getDocs(qPts);
-        for (const d of ptsSnap.docs) {
-          const data = d.data() as any;
-          if (data.type === 'subscription_reward' || (data.reason || '').includes('سداد الاشتراك')) {
-            await deleteDoc(doc(db, 'points_log', d.id));
+        // Revert subscription points — delete the unified deterministic doc id
+        // (sub_points_${deaconId}_${monthKey}); if it doesn't exist, run the
+        // query fallback so legacy random-id / `sub_pt_` docs are cleaned too.
+        const subPointsDocId = `sub_points_${deacon.id}_${currentMonthKey}`;
+        const detSnap = await getDoc(doc(db, 'points_log', subPointsDocId));
+        if (detSnap.exists()) {
+          await deleteDoc(doc(db, 'points_log', subPointsDocId));
+        } else {
+          try {
+            const qPts = query(
+              collection(db, 'points_log'),
+              where('deaconId', '==', deacon.id),
+              where('monthKey', '==', currentMonthKey),
+              where('groupId', '==', activeGroupId)
+            );
+            const ptsSnap = await getDocs(qPts);
+            for (const d of ptsSnap.docs) {
+              const data = d.data() as any;
+              if (data.type === 'subscription_reward' || (data.reason || '').includes('سداد الاشتراك')) {
+                await deleteDoc(doc(db, 'points_log', d.id));
+              }
+            }
+          } catch (e) {
+            console.warn('AssistantDashboard: legacy subscription-points cleanup failed:', e);
           }
         }
         flashSuccess(`تم إلغاء سداد اشتراك ${deacon.fullName} وخصم نقاط المكافأة`);

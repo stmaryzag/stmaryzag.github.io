@@ -22,7 +22,6 @@ import {
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { fireConfetti } from '../../lib/gamification';
-import { initDefaultChoruses } from '../../lib/chorusHelper';
 import type {
   ChorusGroup, QuestionType, Quiz, QuizQuestion, QuizQuestionOption, StudySubject,
 } from '../../types';
@@ -173,19 +172,16 @@ export const QuizBuilder = () => {
 
   const addMenuRef = useRef<HTMLDivElement>(null);
 
-  // ---- Subscribe to chorus_groups; bootstrap defaults if empty ----
+  // ---- Subscribe to the khorus list (single `groups` collection).
+  // Seeding of the default khoruses is centralized (GroupContext / ManageGroups). ----
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'chorus_groups'), (snap) => {
+    const unsub = onSnapshot(collection(db, 'groups'), (snap) => {
       if (!snap.empty) {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<ChorusGroup, 'id'>) }))
           .filter((c) => c.active !== false)
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
         setChoruses(list);
-      } else {
-        initDefaultChoruses()
-          .then((list) => setChoruses(list.filter((c) => c.active !== false)))
-          .catch(() => { /* ignore — admin may lack write perms */ });
       }
     });
     return () => unsub();

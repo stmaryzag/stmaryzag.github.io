@@ -7,7 +7,7 @@
 //   - setActiveGroupId(id)     — persist + dispatch change event
 //   - useActiveGroupId()       — React hook that re-renders on change
 //   - groupScopedQuery(ref,..) — builds a Firestore query with groupId filter
-//   - ensureDefaultGroupExists() — bootstrap "main" group on first run
+//   - ensureDefaultGroupExists() — bootstrap the 3 khoruses + "main" on first run
 // ============================================================================
 
 import { useEffect, useState } from 'react';
@@ -98,19 +98,12 @@ export const subscribeToGroupCollection = <T = any>(
 
 /**
  * Returns the active Group document (with name, color, settings…).
- * Tries the active id against both `groups` and `chorus_groups` collections
- * (we support both — oppo uses `chorus_groups`, our foundation uses `groups`).
- * Falls back to a synthetic "main" group object if neither is found.
+ * The `groups` collection is the single source of truth for every khorus.
+ * Falls back to a synthetic "main" group object if it is not found.
  */
 export const fetchActiveGroup = async (): Promise<Group> => {
   const gid = getActiveGroupId();
   try {
-    // Try `chorus_groups` first (oppo-style).
-    const chorusSnap = await getDoc(doc(db, 'chorus_groups', gid));
-    if (chorusSnap.exists()) {
-      return { id: chorusSnap.id, ...(chorusSnap.data() as Omit<Group, 'id'>) };
-    }
-    // Then `groups` (foundation-style).
     const groupSnap = await getDoc(doc(db, 'groups', gid));
     if (groupSnap.exists()) {
       return { id: groupSnap.id, ...(groupSnap.data() as Omit<Group, 'id'>) };
@@ -135,7 +128,7 @@ export const fetchActiveGroup = async (): Promise<Group> => {
  */
 export const ensureDefaultGroupExists = async (adminId: string): Promise<void> => {
   try {
-    // Bootstrap default chorus_groups (chorus_11 .. chorus_13) if missing.
+    // Bootstrap the three default khoruses (chorus_11 .. chorus_13) if missing.
     await initDefaultChoruses();
 
     // Also create the legacy "main" group for backwards-compat (it serves
@@ -174,31 +167,6 @@ export const ensureDefaultGroupExists = async (adminId: string): Promise<void> =
     }
   } catch (e) {
     console.warn('ensureDefaultGroupExists: failed (likely permissions)', e);
-  }
-};
-
-/**
- * Backfill `groupId` on a single collection for the active group.
- * Used by the admin "data migration" panel.
- */
-export const backfillGroupOnCollection = async (
-  collectionName: string,
-  groupId: string = DEFAULT_GROUP_ID
-): Promise<number> => {
-  try {
-    const snap = await getDocs(collection(db, collectionName));
-    const tasks: Promise<void>[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as any;
-      if (!data.groupId) {
-        tasks.push(setDoc(doc(db, collectionName, d.id), { groupId }, { merge: true }));
-      }
-    });
-    await Promise.all(tasks);
-    return tasks.length;
-  } catch (e) {
-    console.error(`backfillGroupOnCollection(${collectionName}) failed`, e);
-    return 0;
   }
 };
 

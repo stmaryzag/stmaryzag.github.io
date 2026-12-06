@@ -177,12 +177,24 @@ export const ManageActivities = () => {
 
   const handleDelete = async (id: string) => {
     if (confirm('هل أنت متأكد من حذف هذا النشاط؟')) {
-      await deleteDoc(doc(db, 'activity_types', id));
+      setErrorMsg('');
+      try {
+        await deleteDoc(doc(db, 'activity_types', id));
+      } catch (error: any) {
+        console.error(error);
+        setErrorMsg('تعذر حذف النشاط: ' + (error?.message || 'خطأ غير معروف'));
+      }
     }
   };
 
   const toggleActive = async (id: string, current: boolean) => {
-    await updateDoc(doc(db, 'activity_types', id), { active: !current });
+    setErrorMsg('');
+    try {
+      await updateDoc(doc(db, 'activity_types', id), { active: !current });
+    } catch (error: any) {
+      console.error(error);
+      setErrorMsg('تعذر تحديث حالة النشاط: ' + (error?.message || 'خطأ غير معروف'));
+    }
   };
 
   return (

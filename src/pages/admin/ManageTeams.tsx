@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   collection, onSnapshot, addDoc, deleteDoc, doc, updateDoc,
   query, where
@@ -19,9 +19,32 @@ interface TeamDoc {
   createdAt?: string;
 }
 
+// مستخدم في الخورس النشط — نحتاج فقط teamId لربط نقاط الشماس بفريقه.
+interface GroupUserDoc {
+  id: string;
+  teamId?: string;
+}
+
+// سجل نقطة واحدة من points_log لشهر الفحص الحالي.
+interface PointsLogDoc {
+  id: string;
+  deaconId?: string;
+  points?: number;
+  monthKey?: string;
+}
+
 export const ManageTeams = () => {
   const { activeGroupId } = useGroup();
   const [teams, setTeams] = useState<TeamDoc[]>([]);
+
+  // مفتاح الشهر الحالي بنفس صيغة بقية التطبيق (YYYY-MM).
+  const now = new Date();
+  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  // بيانات حية لحساب نقاط الشهر الحالي لكل فريق: مستندات مستخدمي الخورس
+  // النشط (deaconId → teamId) + سجل نقاط الشهر الحالي (points_log).
+  const [groupUsers, setGroupUsers] = useState<GroupUserDoc[]>([]);
+  const [monthPoints, setMonthPoints] = useState<PointsLogDoc[]>([]);
   const [newTeamName, setNewTeamName] = useState('');
   const [loading, setLoading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -57,6 +80,37 @@ export const ManageTeams = () => {
     });
     return () => unsub();
   }, [activeGroupId]);
+
+  // مستخدمو الخورس النشط — نحتاج حقل teamId لربط نقاط كل شماس بفريقه.
+  useEffect(() => {
+    if (!activeGroupId) return;
+    const q = query(collection(db, 'users'), where('groupId', '==', activeGroupId));
+    const unsub = onSnapshot(q, (snapshot) => {
+      setGroupUsers(snapshot.docs.map(d => ({ id: d.id, ...(d.data() as any) }) as GroupUserDoc));
+    }, (err) => {
+      console.error('ManageTeams: users subscription error:', err);
+      showToast('تعذر تحميل الشمامسة لحساب نقاط الفرق: ' + (err?.message || 'خطأ غير معروف'), 'error');
+    });
+    return () => unsub();
+  }, [activeGroupId]);
+
+  // سجل نقاط الشهر الحالي للخورس النشط — شرطا مساواة فقط (groupId + monthKey)
+  // فلا حاجة لأي فهرس مركّب.
+  useEffect(() => {
+    if (!activeGroupId) return;
+    const q = query(
+      collection(db, 'points_log'),
+      where('groupId', '==', activeGroupId),
+      where('monthKey', '==', currentMonthKey)
+    );
+    const unsub = onSnapshot(q, (snapshot) => {
+      setMonthPoints(snapshot.docs.map(d => ({ id: d.id, ...(d.data() as any) }) as PointsLogDoc));
+    }, (err) => {
+      console.error('ManageTeams: points_log subscription error:', err);
+      showToast('تعذر تحميل نقاط الشهر الحالي للفرق: ' + (err?.message || 'خطأ غير معروف'), 'error');
+    });
+    return () => unsub();
+  }, [activeGroupId, currentMonthKey]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,7 +224,27 @@ export const ManageTeams = () => {
     nameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  const maxPoints = Math.max(1, ...teams.map(t => t.teamMonthlyPoints || 0));
+  // تجميع نقاط الشهر الحالي لكل فريق: مجموع نقاط كل شماس (من points_log)
+  // موزّعاً على فريقه المستخرج من مستند المستخدم (teamId). هذه القيمة
+  // تُعرض بدل الحقل القديم teamMonthlyPoints الذي لم يكن يُحدّث أبداً.
+  const teamPointsMap = useMemo(() => {
+    const pointsByDeacon: Record<string, number> = {};
+    monthPoints.forEach(log => {
+      if (!log.deaconId) return;
+      const pts = Number(log.points) || 0;
+      pointsByDeacon[log.deaconId] = (pointsByDeacon[log.deaconId] || 0) + pts;
+    });
+    const byTeam: Record<string, number> = {};
+    groupUsers.forEach(u => {
+      if (!u.teamId) return;
+      const pts = pointsByDeacon[u.id];
+      if (pts === undefined) return;
+      byTeam[u.teamId] = (byTeam[u.teamId] || 0) + pts;
+    });
+    return byTeam;
+  }, [groupUsers, monthPoints]);
+
+  const maxPoints = Math.max(1, ...teams.map(t => teamPointsMap[t.id] || 0));
 
   return (
     <div className="space-y-6">
@@ -216,8 +290,8 @@ export const ManageTeams = () => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {teams.map((team) => {
-          const points = team.teamMonthlyPoints || 0;
-          const pct = Math.round((points / maxPoints) * 100);
+          const points = teamPointsMap[team.id] || 0;
+          const pct = Math.max(0, Math.min(100, Math.round((points / maxPoints) * 100)));
           return (
             <div key={team.id} className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { collection, onSnapshot, setDoc, doc, updateDoc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
+import { useSearchParams } from 'react-router-dom';
 import { createAuthUser } from '../../lib/adminAuth';
 import {
   Users, Plus, Loader2, User, Search, Edit3, CheckCircle,
@@ -57,6 +58,14 @@ export const ManageUsers = () => {
   const [selectedParentOfDeaconId, setSelectedParentOfDeaconId] = useState('');
   // الخورس (المجموعة) الذي سيُضاف إليه المستخدم الجديد — يبدأ بالخورس النشط
   const [addUserGroupId, setAddUserGroupId] = useState<string>('');
+
+  // الانتقال من لوحة التحكم عبر /admin/users?add=1 يفتح نموذج الإضافة تلقائياً
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('add') === '1') {
+      setShowAddForm(true);
+    }
+  }, [searchParams]);
 
   // خوارس متاحة للتعيين — مرتبة: الخوارس المرقمة أولاً (11/12/13) ثم الباقي بالاسم
   const assignableGroups = useMemo(() => {
@@ -142,9 +151,17 @@ export const ManageUsers = () => {
   }, [groupUsers, allAdmins, showAllAdmins]);
 
   useEffect(() => {
+    // Clear stale subscription errors whenever the (re)subscription scope changes.
+    setError('');
+
     // 1) Groups list (for the dropdown + group name column)
     const unsubGroups = onSnapshot(collection(db, 'groups'), (snapshot) => {
       setGroups(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Group)));
+    }, (err) => {
+      // A rules/index failure must surface as an error banner — NOT as a
+      // misleading "no accounts" empty state.
+      console.error('ManageUsers: groups subscription error:', err);
+      setError('تعذر تحميل الخوارس (المجموعات) من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
     });
 
     // 2) Main user list — filtered by the effective group id
@@ -153,11 +170,17 @@ export const ManageUsers = () => {
       // "كل المجموعات" — show every user regardless of group (admin only path)
       unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
         setGroupUsers(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+      }, (err) => {
+        console.error('ManageUsers: users subscription error:', err);
+        setError('تعذر تحميل قائمة المستخدمين من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
       });
     } else {
       const q = query(collection(db, 'users'), where('groupId', '==', effectiveGroupFilter));
       unsubUsers = onSnapshot(q, (snapshot) => {
         setGroupUsers(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+      }, (err) => {
+        console.error('ManageUsers: users subscription error:', err);
+        setError('تعذر تحميل حسابات هذا الخورس من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
       });
     }
 
@@ -167,15 +190,27 @@ export const ManageUsers = () => {
     const adminsQuery = query(collection(db, 'users'), where('role', '==', 'admin'));
     const unsubAdmins = onSnapshot(adminsQuery, (snapshot) => {
       setAllAdmins(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as UserData)));
+    }, (err) => {
+      console.error('ManageUsers: admins subscription error:', err);
+      setError('تعذر تحميل قائمة المدراء من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
     });
 
-    // 4) Areas + Teams (kept as-is for the edit form dropdowns)
+    // 4) Areas + Teams (kept as-is for the edit form dropdowns). Teams are
+    //    scoped to the ACTIVE group so a team from another khorus can never
+    //    be assigned to a user from this page.
     const unsubAreas = onSnapshot(collection(db, 'areas'), (snapshot) => {
       setAreas(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error('ManageUsers: areas subscription error:', err);
+      setError('تعذر تحميل المناطق من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
     });
 
-    const unsubTeams = onSnapshot(collection(db, 'teams'), (snapshot) => {
+    const teamsQuery = query(collection(db, 'teams'), where('groupId', '==', activeGroupId));
+    const unsubTeams = onSnapshot(teamsQuery, (snapshot) => {
       setTeams(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error('ManageUsers: teams subscription error:', err);
+      setError('تعذر تحميل الفرق من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف'));
     });
 
     return () => {
@@ -185,7 +220,7 @@ export const ManageUsers = () => {
       unsubAreas();
       unsubTeams();
     };
-  }, [effectiveGroupFilter]);
+  }, [effectiveGroupFilter, activeGroupId]);
 
   // Small helpers used in a few places below — set the parent doc's groupId
   // after createAndLinkParentAccount (foundation util doesn't propagate it).
@@ -614,6 +649,7 @@ export const ManageUsers = () => {
   const getRoleColor = (r: string) => {
     switch (r) {
       case 'admin': return 'bg-red-50 text-red-700 border-red-200';
+      case 'chorus_admin': return 'bg-purple-50 text-purple-700 border-purple-200';
       case 'assistant': return 'bg-amber-50 text-amber-700 border-amber-200';
       case 'parent': return 'bg-blue-50 text-blue-700 border-blue-200';
       default: return 'bg-slate-50 text-slate-700 border-slate-200';
@@ -623,6 +659,7 @@ export const ManageUsers = () => {
   const getRoleName = (r: string) => {
     switch (r) {
       case 'admin': return 'أدمن';
+      case 'chorus_admin': return 'أدمن خورس';
       case 'assistant': return 'خادم';
       case 'parent': return 'ولي أمر';
       default: return 'شماس';
@@ -715,7 +752,10 @@ export const ManageUsers = () => {
             <UploadCloud className="w-8 h-8" />
           </div>
           <div className="max-w-md mx-auto">
-            <h3 className="text-lg font-bold text-slate-800 mb-1">لا توجد حسابات مسجلة بعد في قاعدة البيانات</h3>
+            <h3 className="text-lg font-bold text-slate-800 mb-1">لا توجد حسابات في هذا الخورس بعد</h3>
+            <p className="text-xs text-slate-700 leading-relaxed font-semibold mb-2">
+              جرّب تبديل الخورس النشط من أعلى الشاشة أو استورد حسابات عبر استيراد Excel.
+            </p>
             <p className="text-xs text-slate-600 leading-relaxed">
               يمكنك رفع ملف الإكسيل الخاص بالشمامسة مباشرة من حاسوبك، وسيقوم المتصفح بقراءته وإنشاء الحسابات وتوليد كلمات المرور في Firebase فوراً وبشكل آمن تماماً بدون حفظ الملف على السيرفر.
             </p>
@@ -784,6 +824,7 @@ export const ManageUsers = () => {
                 <option value="assistant">خادم</option>
                 <option value="parent">ولي أمر</option>
                 <option value="admin">أدمن (مدير)</option>
+                <option value="chorus_admin">أدمن خورس</option>
               </select>
             </div>
           </div>
@@ -870,6 +911,7 @@ export const ManageUsers = () => {
                 <option value="assistant">الخُدام</option>
                 <option value="parent">أولياء الأمور</option>
                 <option value="admin">المدراء (Admins)</option>
+                <option value="chorus_admin">أدمن خورس</option>
               </select>
             </div>
           </div>
@@ -1413,6 +1455,7 @@ export const ManageUsers = () => {
                     <option value="assistant">خادم</option>
                     <option value="parent">ولي أمر</option>
                     <option value="admin">أدمن (مدير)</option>
+                    <option value="chorus_admin">أدمن خورس</option>
                   </select>
                 </div>
 

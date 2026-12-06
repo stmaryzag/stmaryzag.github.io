@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { useAuth } from '../../contexts/AuthContext';
+import { useGroup } from '../../contexts/GroupContext';
 import { UserData, ActivityType } from '../../types';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer,
@@ -12,7 +12,7 @@ import { FileBarChart, Users, Calendar as CalendarIcon, UserCheck, XCircle, Sear
 const COLORS = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
 export const ComprehensiveReports = () => {
-  const { userData } = useAuth();
+  const { activeGroupId } = useGroup();
   const [activeTab, setActiveTab] = useState<'activity' | 'individual'>('activity');
   
   // Data states
@@ -27,20 +27,26 @@ export const ComprehensiveReports = () => {
 
   // Individual Report States
   const [selectedDeacon, setSelectedDeacon] = useState<string>('');
-  const [deaconSearch, setDeaconSearch] = useState('');
   const [individualStats, setIndividualStats] = useState<any>(null);
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        // Fetch Deacons
-        const qDeacons = query(collection(db, 'users'), where('role', '==', 'deacon'));
+        // Fetch Deacons — scoped to the active group
+        const qDeacons = query(
+          collection(db, 'users'),
+          where('role', '==', 'deacon'),
+          where('groupId', '==', activeGroupId)
+        );
         const deaconsSnap = await getDocs(qDeacons);
         const deaconsList = deaconsSnap.docs.map(d => ({ id: d.id, ...d.data() } as UserData));
         setDeacons(deaconsList.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '')));
 
-        // Fetch Activities
-        const qActivities = query(collection(db, 'activity_types'));
+        // Fetch Activities — scoped to the active group
+        const qActivities = query(
+          collection(db, 'activity_types'),
+          where('groupId', '==', activeGroupId)
+        );
         const actsSnap = await getDocs(qActivities);
         const actsList = actsSnap.docs.map(d => ({ id: d.id, ...d.data() } as ActivityType));
         setActivities(actsList);
@@ -53,7 +59,7 @@ export const ComprehensiveReports = () => {
       }
     };
     fetchData();
-  }, []);
+  }, [activeGroupId]);
 
   // Generate Activity Report
   useEffect(() => {
@@ -67,10 +73,16 @@ export const ComprehensiveReports = () => {
         );
         const snap = await getDocs(qAtt);
         
+        // Only count attendance of deacons that belong to the active group.
+        const groupDeaconIds = new Set(deacons.map(d => d.id));
         const presentIds = new Set<string>();
         snap.docs.forEach(d => {
           const data = d.data();
-          if (data.date && data.date.startsWith(selectedDate)) {
+          if (
+            data.date &&
+            data.date.startsWith(selectedDate) &&
+            groupDeaconIds.has(data.deaconId)
+          ) {
             presentIds.add(data.deaconId);
           }
         });
@@ -92,6 +104,13 @@ export const ComprehensiveReports = () => {
 
     const generateIndividualReport = async () => {
       try {
+        // Only report on deacons that belong to the active group.
+        const groupDeaconIds = new Set(deacons.map(d => d.id));
+        if (!groupDeaconIds.has(selectedDeacon)) {
+          setIndividualStats(null);
+          return;
+        }
+
         // Points
         const qPts = query(collection(db, 'points_log'), where('deaconId', '==', selectedDeacon));
         const ptsSnap = await getDocs(qPts);
@@ -137,7 +156,7 @@ export const ComprehensiveReports = () => {
       }
     };
     generateIndividualReport();
-  }, [activeTab, selectedDeacon]);
+  }, [activeTab, selectedDeacon, deacons]);
 
 
   if (loading) return <div className="p-8 text-center"><Loader2 className="w-8 h-8 animate-spin mx-auto text-emerald-600" /></div>;

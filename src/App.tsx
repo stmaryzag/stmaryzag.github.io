@@ -8,7 +8,6 @@ import { AppLayout } from './components/layout/AppLayout';
 import { Login } from './pages/auth/Login';
 import { Home } from './pages/Home';
 import { Notifications } from './pages/Notifications';
-import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { ManageAreas } from './pages/admin/ManageAreas';
 import { ManageTeams } from './pages/admin/ManageTeams';
 import { ManageActivities } from './pages/admin/ManageActivities';
@@ -61,7 +60,6 @@ export default function App() {
               <Route path="/quizzes/:quizId/results" element={<QuizResults />} />
 
               <Route element={<AdminRoute />}>
-                <Route path="/admin" element={<AdminDashboard />} />
                 <Route path="/admin/attendance" element={<FastAttendance />} />
                 <Route path="/admin/areas" element={<ManageAreas />} />
                 <Route path="/admin/teams" element={<ManageTeams />} />

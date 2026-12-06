@@ -176,6 +176,28 @@ export const ManageSubscriptions = () => {
           setErrorMsg('تحذير: تعذر حذف سجل النقاط المرتبط — تحقق من قاعدة البيانات.');
         }
 
+        // Legacy fallback cleanup: remove old `sub_pt_`/random-id subscription
+        // reward docs for this deacon + month (written by other pages before the
+        // doc-id convention was unified) so stale +300 entries can't linger.
+        // Warn-only — never blocks the unmark flow.
+        try {
+          const qLegacy = query(
+            collection(db, 'points_log'),
+            where('deaconId', '==', deacon.id),
+            where('type', '==', 'subscription_reward'),
+          );
+          const legacySnap = await getDocs(qLegacy);
+          for (const d of legacySnap.docs) {
+            if (d.id === subPointsDocId) continue;
+            const data = d.data() as { monthKey?: string };
+            if (data.monthKey === currentMonthKey) {
+              await deleteDoc(doc(db, 'points_log', d.id));
+            }
+          }
+        } catch (e) {
+          console.warn('ManageSubscriptions: legacy points_log cleanup failed:', e);
+        }
+
         setSuccessMsg(`تم إلغاء تسجيل اشتراك شهر ${selectedMonth} للشماس ${deaconNameStr} وخصم النقاط المرتبطة`);
       } else {
         // Mark as paid using the GROUP-scoped amount (default 30 EGP).

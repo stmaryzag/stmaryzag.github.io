@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  collection, query, where, orderBy, onSnapshot, getDocs, getDoc, setDoc, doc
+  collection, query, where, onSnapshot, getDocs, getDoc, setDoc, doc
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useGroup } from '../../contexts/GroupContext';
@@ -168,15 +168,21 @@ export const HallOfFame = () => {
     // In inter-group mode we read ALL monthly_winners (no groupId filter) so
     // admins can browse every group's winners. Otherwise we filter strictly
     // by the active group.
+    // NOTE: combining where('groupId') with orderBy('monthKey') would require
+    // a composite index that does NOT exist in this project (silent runtime
+    // failure) — so we filter ONLY by groupId (equality, single-field index)
+    // and sort by monthKey desc client-side after the docs arrive.
     const baseRef = collection(db, 'monthly_winners');
     const q = allGroupsMode
-      ? query(baseRef, orderBy('monthKey', 'desc'))
-      : query(baseRef, where('groupId', '==', activeGroupId), orderBy('monthKey', 'desc'));
+      ? query(baseRef)
+      : query(baseRef, where('groupId', '==', activeGroupId));
 
     const unsub = onSnapshot(
       q,
       (snapshot) => {
-        const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        const list = snapshot.docs
+          .map(d => ({ id: d.id, ...d.data() }))
+          .sort((a: any, b: any) => String(b.monthKey || '').localeCompare(String(a.monthKey || '')));
         if (allGroupsMode) {
           setAllGroupsWinnersList(list);
         } else {
@@ -184,9 +190,13 @@ export const HallOfFame = () => {
         }
       },
       (err) => {
-        // Replaced silent failure with explicit logging so subscription errors
-        // surface in the console.
+        // Surface subscription failures through the page's status banner — a
+        // rules/index failure must not render as a silent "no winners" state.
         console.error('HallOfFame: monthly_winners subscription error:', err);
+        setStatusMsg({
+          kind: 'error',
+          text: 'تعذر تحميل الفائزين الشهريين من قاعدة البيانات: ' + (err?.message || 'خطأ غير معروف')
+        });
       }
     );
     return () => unsub();

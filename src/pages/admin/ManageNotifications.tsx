@@ -9,7 +9,7 @@ import { useGroup } from '../../contexts/GroupContext';
 import { 
   Bell, Loader2, Send, Clock, Calendar, CheckCircle2, AlertCircle, 
   Plus, Trash2, Edit3, Power, Sparkles, RefreshCcw, Check, ToggleLeft, ToggleRight,
-  Eye, Settings, Save
+  Eye, Settings, Save, X
 } from 'lucide-react';
 import { RecurringNotification } from '../../types';
 import { sendOneSignalPush } from '../../utils/onesignal';
@@ -91,6 +91,9 @@ export const ManageNotifications = () => {
   const [dispatching, setDispatching] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  // Non-blocking, dismissible banner for failures of the silent auto-dispatch
+  // that runs when the page loads (never a blocking alert()).
+  const [autoDispatchError, setAutoDispatchError] = useState('');
 
   useEffect(() => {
     fetchScheduled();
@@ -126,12 +129,19 @@ export const ManageNotifications = () => {
 
   const fetchScheduled = async () => {
     try {
-      const snap = await getDocs(collection(db, 'notifications_scheduled'));
+      // Multi-group: filter by active group id so each khors only sees its own
+      // scheduled notifications (mirrors fetchRecurring below).
+      const q = query(
+        collection(db, 'notifications_scheduled'),
+        where('groupId', '==', activeGroupId)
+      );
+      const snap = await getDocs(q);
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       list.sort((a: any, b: any) => new Date(b.sendAt || 0).getTime() - new Date(a.sendAt || 0).getTime());
       setScheduled(list);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setErrorMsg('تعذر تحميل الإشعارات المجدولة: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
 
@@ -170,6 +180,7 @@ export const ManageNotifications = () => {
     }
     setErrorMsg('');
     setSuccessMsg('');
+    setAutoDispatchError('');
 
     try {
       const now = new Date();
@@ -190,7 +201,11 @@ export const ManageNotifications = () => {
       const schedSnap = await getDocs(collection(db, 'notifications_scheduled'));
       const unsentScheduled = schedSnap.docs
         .map(d => ({ id: d.id, ...d.data() } as any))
-        .filter(d => !d.sent && d.sendAt && new Date(d.sendAt) <= now);
+        // Multi-group: only dispatch notifications that belong to the currently
+        // active group. Scheduled notifications from other groups are skipped
+        // and NOT marked sent, so they stay pending for their own group instead
+        // of being delivered to (and consumed by) the wrong khorus.
+        .filter(d => !d.sent && d.sendAt && new Date(d.sendAt) <= now && d.groupId === activeGroupId);
 
       for (const notif of unsentScheduled) {
         let targets = allUsers;
@@ -321,6 +336,10 @@ export const ManageNotifications = () => {
       console.error("Notification dispatch error:", err);
       if (manualTrigger) {
         setErrorMsg('تعذر توزيع الإشعارات: ' + (err.message || 'خطأ غير معروف'));
+      } else {
+        // Auto path (page load): surface the failure via a dismissible banner
+        // instead of staying fully silent.
+        setAutoDispatchError('تعذر التوزيع التلقائي للإشعارات المستحقة: ' + (err?.message || 'خطأ غير معروف'));
       }
     } finally {
       if (manualTrigger) {
@@ -332,8 +351,11 @@ export const ManageNotifications = () => {
   const runSilentAutoDispatch = async () => {
     try {
       await dispatchNotifications(false);
-    } catch (e) {
-      // silent
+    } catch (e: any) {
+      // Surface auto-dispatch failures as a dismissible banner (never fully
+      // silent, never a blocking alert()).
+      console.error('Silent auto dispatch failed:', e);
+      setAutoDispatchError('تعذر التوزيع التلقائي للإشعارات المستحقة: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
 
@@ -364,7 +386,10 @@ export const ManageNotifications = () => {
         sendAt: sendAtIso,
         createdBy: userData?.id || 'admin',
         createdAt: new Date().toISOString(),
-        sent: false
+        sent: false,
+        // Multi-group: stamp the scheduled notification with the active group
+        // so it is only dispatched to (and listed for) this khorus.
+        groupId: activeGroupId
       });
 
       setTitle('');
@@ -437,8 +462,6 @@ export const ManageNotifications = () => {
           });
         }
       }
-
-      console.log('Push dispatch feedback:', pushRes);
 
       setTitle('');
       setBody('');
@@ -516,13 +539,18 @@ export const ManageNotifications = () => {
 
   const handleToggleRecurringActive = async (rec: RecurringNotification) => {
     if (!rec.id) return;
+    setErrorMsg('');
+    // Optimistic UI update — reverted below if the write fails.
+    setRecurringList(prev => prev.map(r => r.id === rec.id ? { ...r, active: !r.active } : r));
     try {
       await updateDoc(doc(db, 'recurring_notifications', rec.id), {
         active: !rec.active
       });
-      setRecurringList(prev => prev.map(r => r.id === rec.id ? { ...r, active: !r.active } : r));
     } catch (err: any) {
       console.error(err);
+      // Revert the optimistic toggle so the UI matches the real state.
+      setRecurringList(prev => prev.map(r => r.id === rec.id ? { ...r, active: rec.active } : r));
+      setErrorMsg('تعذر تحديث حالة الإشعار: ' + (err?.message || 'خطأ غير معروف'));
     }
   };
 
@@ -739,6 +767,20 @@ export const ManageNotifications = () => {
         <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-bold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+      {autoDispatchError && (
+        <div className="p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-bold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span className="flex-1">{autoDispatchError}</span>
+          <button
+            type="button"
+            onClick={() => setAutoDispatchError('')}
+            className="p-1.5 rounded-lg hover:bg-amber-100 text-amber-700 transition-colors shrink-0"
+            title="إغلاق"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
