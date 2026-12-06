@@ -94,7 +94,6 @@ export interface UserData {
   parentOfDeaconId?: string;
   lastHomeVisitDate?: string;
   createdAt: string;
-  isFirstLogin?: boolean;
   tempPassword?: string;
   /** Group (خورس) this user belongs to. */
   groupId?: string;

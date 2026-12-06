@@ -294,7 +294,7 @@ export const ManageTeams = () => {
         })}
         {teams.length === 0 && (
           <div className="col-span-full bg-white p-10 rounded-2xl border-2 border-dashed border-slate-200 text-center">
-            <Trophy className="w-12 h-12 text-purple-300 mx-auto mb-3" />
+            <Trophy className="w-12 h-12 text-purple-400 mx-auto mb-3" />
             <h3 className="font-bold text-slate-700 text-lg mb-1">لا توجد فرق في هذه المجموعة بعد</h3>
             <p className="text-sm text-slate-500 mb-4">ابدأ بإنشاء أول فريق لتنظيم الشمامسة ومتابعة نقاطهم.</p>
             <button

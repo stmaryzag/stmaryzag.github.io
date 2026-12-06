@@ -26,19 +26,50 @@ export const GroupSwitcher: React.FC = () => {
   if (userData?.role !== 'admin' && userData?.role !== 'assistant') return null;
 
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'groups'), (snap) => {
-      const list = snap.docs
-        .map(d => ({ id: d.id, ...(d.data() as Omit<Group, 'id'>) }))
-        .filter(g => g.active !== false);
-      list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
-      // If only the default "main" group exists we still show it so admins
-      // know the multi-group system is wired up.
-      const fallback: Group[] = list.length > 0 ? list : [{
+    // Chorus groups (الخوارس الحادية/الثانية/الثالثة عشر) live in
+    // `chorus_groups`; legacy/sandbox groups live in `groups`. The choruses
+    // are ALSO mirrored into `groups` (same ids) — so we subscribe to both
+    // and dedupe by id, with the chorus_groups copy taking precedence.
+    let chorusList: Group[] = [];
+    let legacyList: Group[] = [];
+
+    const rebuild = () => {
+      const seen = new Set<string>();
+      const chorus = chorusList
+        .filter(g => g.active !== false)
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+      const legacy = legacyList
+        .filter(g => g.active !== false)
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+
+      const merged: Group[] = [];
+      for (const g of chorus) {
+        if (!seen.has(g.id)) { seen.add(g.id); merged.push(g); }
+      }
+      for (const g of legacy) {
+        if (!seen.has(g.id)) { seen.add(g.id); merged.push(g); }
+      }
+
+      // Hide the legacy "main" sandbox whenever the real choruses exist —
+      // the user's division is the three khoruses (11/12/13). "main" stays
+      // reachable from ManageGroups and remains the data fallback for
+      // users that have not been assigned to a khorus yet.
+      const realGroups = merged.filter(g => g.id !== 'main');
+      const fallback: Group[] = realGroups.length > 0 ? realGroups : [{
         id: 'main', name: 'الخورس الرئيسي', active: true, createdAt: new Date().toISOString()
       }];
       setGroups(fallback);
+    };
+
+    const unsub1 = onSnapshot(collection(db, 'chorus_groups'), (snap) => {
+      chorusList = snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Group, 'id'>) }));
+      rebuild();
     });
-    return () => unsub();
+    const unsub2 = onSnapshot(collection(db, 'groups'), (snap) => {
+      legacyList = snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Group, 'id'>) }));
+      rebuild();
+    });
+    return () => { unsub1(); unsub2(); };
   }, []);
 
   useEffect(() => {

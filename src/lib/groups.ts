@@ -128,13 +128,14 @@ export const fetchActiveGroup = async (): Promise<Group> => {
 
 /**
  * Auto-create the default "main" group on first run. Also bootstraps the
- * default choruses (chorus_9 … chorus_14) so the user can pick from a
- * pre-seeded list. Idempotent — safe to call from any client.
+ * three default choruses (الخورس الحادي عشر / الثاني عشر / الثالث عشر —
+ * chorus_11 … chorus_13) so the user can pick from a pre-seeded list.
+ * Idempotent — safe to call from any client.
  * Also backfills `groupId` for legacy user docs.
  */
 export const ensureDefaultGroupExists = async (adminId: string): Promise<void> => {
   try {
-    // Bootstrap default chorus_groups (chorus_9 .. chorus_14) if missing.
+    // Bootstrap default chorus_groups (chorus_11 .. chorus_13) if missing.
     await initDefaultChoruses();
 
     // Also create the legacy "main" group for backwards-compat (it serves

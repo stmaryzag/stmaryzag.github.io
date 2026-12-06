@@ -958,7 +958,7 @@ export const ManageGroupCompetitions = () => {
         </div>
       ) : competitions.length === 0 ? (
         <div className="bg-white rounded-3xl border border-slate-100 p-12 text-center">
-          <Trophy className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+          <Trophy className="w-12 h-12 text-slate-400 mx-auto mb-3" />
           <p className="text-sm text-slate-500 font-bold">
             لا توجد مسابقات جماعية بعد.
           </p>

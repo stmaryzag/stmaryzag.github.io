@@ -300,7 +300,7 @@ export const ManageActivities = () => {
 
       {activities.length === 0 && (
         <div className="bg-white p-10 rounded-3xl border border-dashed border-slate-300 text-center">
-          <Activity className="w-10 h-10 mx-auto text-slate-300 mb-3" />
+          <Activity className="w-10 h-10 mx-auto text-slate-400 mb-3" />
           <p className="text-sm font-bold text-slate-500">لا توجد أنشطة في هذه المجموعة بعد.</p>
           <p className="text-xs text-slate-400 mt-1">استخدم زر «إضافة حزمة القداسات الافتراضية» أو انسخ من مجموعة أخرى للبدء.</p>
         </div>

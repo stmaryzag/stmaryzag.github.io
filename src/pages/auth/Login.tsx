@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, User, Lock, Eye, EyeOff, AlertCircle, Crown, Sparkles } from 'lucide-react';
+import { Loader2, User, Lock, Eye, EyeOff, AlertCircle, Crown } from 'lucide-react';
 
 export const Login = () => {
   const [username, setUsername] = useState('');
@@ -134,13 +134,7 @@ export const Login = () => {
           <h1 className="text-3xl font-extrabold text-gradient-gold inline-block animate-float">
             تطبيق الشمامسة
           </h1>
-          <p className="mt-2 text-sm text-slate-400">نظام إدارة خورس الشمامسة الذكي</p>
-          <div className="mt-3 flex justify-center">
-            <span className="badge-gold">
-              <Sparkles className="w-3 h-3" />
-              إصدار فاخر
-            </span>
-          </div>
+          <p className="mt-2 text-sm text-slate-400">نظام إدارة خورس الشمامسة</p>
         </div>
 
         {/* ---------- Form ---------- */}
@@ -245,16 +239,6 @@ export const Login = () => {
             )}
           </button>
         </form>
-
-        {/* ---------- Footer ---------- */}
-        <div className="mt-8 text-center space-y-1">
-          <p className="text-xs text-slate-500">
-            © 2026 كنيسة السيدة العذراء مريم — خورس الشمامسة
-          </p>
-          <p className="text-[10px] text-slate-600">
-            PWA v2.0 — Gamified Edition
-          </p>
-        </div>
       </div>
     </div>
   );

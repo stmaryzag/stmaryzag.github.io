@@ -2,11 +2,11 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { collection, onSnapshot, setDoc, doc, updateDoc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { createAuthUser } from '../../lib/adminAuth';
-import { 
-  Users, Plus, Loader2, User, Search, Edit3, CheckCircle, 
+import {
+  Users, Plus, Loader2, User, Search, Edit3, CheckCircle,
   AlertCircle, Download, Phone, MapPin, Calendar, FileSpreadsheet,
   UploadCloud, Copy, Check, ShieldCheck, HeartHandshake, Sparkles, Link2,
-  Eye, EyeOff, Filter
+  Eye, EyeOff, Filter, Layers
 } from 'lucide-react';
 import { Role, UserData, Group, DEFAULT_GROUP_ID } from '../../types';
 import { parseExcelFile, ParsedDeaconRow } from '../../utils/excelImport';
@@ -55,10 +55,48 @@ export const ManageUsers = () => {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('deacon');
   const [selectedParentOfDeaconId, setSelectedParentOfDeaconId] = useState('');
+  // الخورس (المجموعة) الذي سيُضاف إليه المستخدم الجديد — يبدأ بالخورس النشط
+  const [addUserGroupId, setAddUserGroupId] = useState<string>('');
+
+  // خوارس متاحة للتعيين — مرتبة: الخوارس المرقمة أولاً (11/12/13) ثم الباقي بالاسم
+  const assignableGroups = useMemo(() => {
+    const active = groups.filter(g => g.active !== false);
+    const withMain = active.some(g => g.id === DEFAULT_GROUP_ID)
+      ? active
+      : [{ id: DEFAULT_GROUP_ID, name: 'الخورس الرئيسي', active: true } as Group, ...active];
+    return [...withMain].sort((a, b) =>
+      ((a as any).order ?? 999) - ((b as any).order ?? 999) ||
+      (a.name || '').localeCompare(b.name || '', 'ar')
+    );
+  }, [groups]);
+
+  // عند فتح نموذج الإضافة: الخورس الافتراضي هو الخورس النشط، مع الحفاظ على
+  // اختيار المستخدم إن سبق أن اختار خورساً يدوياً في النموذج المفتوح.
+  useEffect(() => {
+    if (showAddForm) {
+      setAddUserGroupId(prev => (prev ? prev : activeGroupId || DEFAULT_GROUP_ID));
+    } else {
+      setAddUserGroupId('');
+    }
+  }, [showAddForm, activeGroupId]);
 
   // Edit user state
   const [editingUser, setEditingUser] = useState<UserData | null>(null);
   const [editLoading, setEditLoading] = useState(false);
+  // الخورس الأصلي قبل التعديل — لمقارنة التغيير ومزامنة ولي الأمر عند النقل
+  const [editOrigGroupId, setEditOrigGroupId] = useState<string>('');
+
+  // خيارات الخورس في نافذة التعديل — تشمل خورس المستخدم الحالي حتى لو غير نشط
+  // (حتى لا يختفي الخيار المحدد من القائمة عند فتح النافذة).
+  const editGroupOptions = useMemo(() => {
+    const opts = [...assignableGroups];
+    const gid = editingUser?.groupId;
+    if (gid && !opts.some(g => g.id === gid)) {
+      const g = groups.find(x => x.id === gid);
+      opts.push({ id: gid, name: g?.name || 'خورس غير معروف', active: g?.active !== false } as Group);
+    }
+    return opts;
+  }, [assignableGroups, groups, editingUser]);
 
   // Auto Parent Generation State
   const [generatingParents, setGeneratingParents] = useState(false);
@@ -199,7 +237,8 @@ export const ManageUsers = () => {
     }
 
     const email = `${cleanUsername}@deacons-app.local`;
-    const targetGroupId = activeGroupId || DEFAULT_GROUP_ID;
+    // الخورس المختار يدوياً في النموذج (إن وُجد) يُفضّل على الخورس النشط
+    const targetGroupId = addUserGroupId || activeGroupId || DEFAULT_GROUP_ID;
 
     try {
       // Create Auth user FIRST. If this fails (e.g. email-already-in-use),
@@ -211,7 +250,6 @@ export const ManageUsers = () => {
         role,
         fullName: fullName.trim(),
         createdAt: new Date().toISOString(),
-        isFirstLogin: true,
         photoUrl: '',
         ownPhone: '',
         parentPhone: '',
@@ -278,6 +316,7 @@ export const ManageUsers = () => {
     setEditLoading(true);
     try {
       const userRef = doc(db, 'users', editingUser.id);
+      const newGroupId = editingUser.groupId || DEFAULT_GROUP_ID;
       await updateDoc(userRef, {
         fullName: editingUser.fullName || '',
         ownPhone: editingUser.ownPhone || '',
@@ -290,8 +329,27 @@ export const ManageUsers = () => {
         areaId: editingUser.areaId || '',
         teamId: editingUser.teamId || '',
         role: editingUser.role || 'deacon',
-        parentOfDeaconId: editingUser.parentOfDeaconId || ''
+        parentOfDeaconId: editingUser.parentOfDeaconId || '',
+        groupId: newGroupId
       });
+
+      // إن نُقل شماس إلى خورس آخر، انقل معه ولي أمره المرتبط ليظلا في نفس الخورس
+      // (نفس منطق ensureParentGroupId: ولي الأمر يرث خورس الشماس).
+      if (editingUser.role === 'deacon' && newGroupId !== editOrigGroupId) {
+        try {
+          const parentsSnap = await getDocs(
+            query(collection(db, 'users'), where('parentOfDeaconId', '==', editingUser.id))
+          );
+          for (const pDoc of parentsSnap.docs) {
+            if (pDoc.id !== editingUser.id) {
+              await updateDoc(doc(db, 'users', pDoc.id), { groupId: newGroupId });
+            }
+          }
+        } catch (syncErr) {
+          console.warn('مزامنة ولي الأمر مع الخورس الجديد (غير حرجة):', syncErr);
+        }
+      }
+
       setSuccessMsg(`تم تحديث بيانات ${editingUser.fullName} بنجاح`);
       setEditingUser(null);
     } catch (err: any) {
@@ -469,7 +527,6 @@ export const ManageUsers = () => {
           address: row.address,
           grade: row.grade,
           role: 'deacon',
-          isFirstLogin: true,
           photoUrl: '',
           areaId: '',
           teamId: '',
@@ -731,6 +788,25 @@ export const ManageUsers = () => {
             </div>
           </div>
 
+          {/* الخورس (المجموعة) — إنشاء الحساب مباشرة في الخورس المطلوب */}
+          <div>
+            <label className="block text-xs font-bold text-indigo-800 mb-1 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-indigo-500" /> الخورس (المجموعة)
+            </label>
+            <select
+              value={addUserGroupId || activeGroupId || DEFAULT_GROUP_ID}
+              onChange={e => setAddUserGroupId(e.target.value)}
+              className="w-full px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-sm font-bold text-indigo-900 focus:outline-none focus:border-indigo-500"
+            >
+              {assignableGroups.map(g => (
+                <option key={g.id} value={g.id}>{g.name}</option>
+              ))}
+            </select>
+            <p className="text-[10px] text-slate-500 mt-1 leading-relaxed">
+              الحساب يُنشأ في هذا الخورس مباشرة (يمكن تغييره لاحقاً من نافذة التعديل).
+            </p>
+          </div>
+
           {role === 'parent' && (
             <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl">
               <label className="block text-xs font-bold text-amber-900 mb-1 flex items-center gap-1.5">
@@ -891,7 +967,7 @@ export const ManageUsers = () => {
                             setCopiedUsernameId(u.id);
                             setTimeout(() => setCopiedUsernameId(prev => prev === u.id ? null : prev), 2000);
                           }}
-                          className="text-slate-300 hover:text-blue-600 transition-colors p-0.5"
+                          className="text-slate-400 hover:text-blue-600 transition-colors p-0.5"
                         >
                           {copiedUsernameId === u.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                         </button>
@@ -1020,7 +1096,10 @@ export const ManageUsers = () => {
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                 <button
-                  onClick={() => setEditingUser(u)}
+                  onClick={() => {
+                    setEditOrigGroupId(u.groupId || DEFAULT_GROUP_ID);
+                    setEditingUser(u);
+                  }}
                   className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
                 >
                   <Edit3 className="w-3.5 h-3.5" /> تعديل واستكمال
@@ -1364,6 +1443,27 @@ export const ManageUsers = () => {
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-blue-500"
                     />
                   </div>
+                )}
+              </div>
+
+              {/* الخورس (المجموعة) — تعيين الشماس للخورس المناسب يدوياً */}
+              <div>
+                <label className="block text-xs font-bold text-indigo-800 mb-1 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-500" /> الخورس (المجموعة)
+                </label>
+                <select
+                  value={editingUser.groupId || DEFAULT_GROUP_ID}
+                  onChange={e => setEditingUser({ ...editingUser, groupId: e.target.value })}
+                  className="w-full px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs font-bold text-indigo-900 focus:outline-none focus:border-indigo-500"
+                >
+                  {(editGroupOptions).map(g => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+                {editingUser.role === 'deacon' && (
+                  <p className="text-[10px] text-slate-500 mt-1 leading-relaxed">
+                    عند نقل الشماس لخورس آخر يُنقل معه ولي أمره المرتبط تلقائياً.
+                  </p>
                 )}
               </div>
 

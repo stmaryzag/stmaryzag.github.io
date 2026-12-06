@@ -108,7 +108,6 @@ export async function createAndLinkParentAccount(
       ownPhone: deacon.dadPhone || deacon.parentPhone || deacon.momPhone || '',
       address: deacon.address || '',
       tempPassword: parentPassword,
-      isFirstLogin: true,
       createdAt: new Date().toISOString()
     }, { merge: true });
 

@@ -104,7 +104,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             ...exData,
             role: roleToSet,
             email: userEmail,
-            isFirstLogin: false
           };
           await setDoc(docRef, newProfile);
           setUserData({ id: uid, ...newProfile } as UserData);
@@ -128,7 +127,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             fullName: firebaseUser?.displayName || baseUsername || (shouldBeAdmin ? 'مدير النظام' : 'شماس'),
             email: userEmail,
             createdAt: new Date().toISOString(),
-            isFirstLogin: false,
             photoUrl: firebaseUser?.photoURL || '',
             ownPhone: '01000000000',
             parentPhone: '',
@@ -151,7 +149,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         role: 'deacon',
         fullName: 'شماس',
         createdAt: new Date().toISOString(),
-        isFirstLogin: false
       } as UserData);
     }
   };

@@ -153,7 +153,6 @@ export const ManageRequests = () => {
         grade: req.grade || '',
         address: req.area || '',
         createdAt: new Date().toISOString(),
-        isFirstLogin: true,
         photoUrl: '',
         tempPassword: password,
         groupId: activeGroupId,

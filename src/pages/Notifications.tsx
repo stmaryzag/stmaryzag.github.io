@@ -310,7 +310,7 @@ export const Notifications = () => {
 
         {filteredNotifications.length === 0 && !loadError && (
           <div className="text-center p-12 bg-white rounded-3xl text-slate-500 border border-slate-100 border-dashed">
-            <Bell className="w-12 h-12 text-slate-300 mx-auto mb-4" />
+            <Bell className="w-12 h-12 text-slate-400 mx-auto mb-4" />
             <p className="text-xs">
               {notifications.length === 0
                 ? 'لا توجد إشعارات في الوقت الحالي.'

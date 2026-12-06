@@ -95,6 +95,34 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* ==========================================================================
+   LIGHT-SURFACE READABILITY GUARD
+   The app body text color is near-white (#F8FAFC). Solid light surfaces
+   (white cards, slate-50 inputs, tinted -50 notice boxes…) MUST reset the
+   inherited text color to dark ink — otherwise any element inside them
+   without an explicit text-* class renders white-on-white (invisible).
+   Declared inside @layer base so explicit utilities (text-white, etc.)
+   always win over this fallback.
+   NOTE: translucent utilities like bg-white/5 are DIFFERENT class tokens
+   and are intentionally not affected (they live on the dark theme).
+   ========================================================================== */
+@layer base {
+  .bg-white, .bg-slate-50, .bg-slate-100, .bg-slate-200,
+  .bg-gray-50, .bg-gray-100,
+  .bg-amber-50, .bg-blue-50, .bg-red-50, .bg-rose-50,
+  .bg-emerald-50, .bg-green-50, .bg-purple-50, .bg-sky-50,
+  .bg-indigo-50, .bg-violet-50, .bg-yellow-50, .bg-orange-50,
+  .bg-teal-50, .bg-cyan-50, .bg-fuchsia-50, .bg-pink-50, .bg-lime-50 {
+    color: #1e293b; /* slate-800 */
+  }
+
+  /* Placeholders follow the element's (now dark on light) color */
+  input::placeholder, textarea::placeholder {
+    color: inherit;
+    opacity: 0.55;
+  }
+}
+
 /* Custom Scrollbar (premium look) */
 ::-webkit-scrollbar {
   width: 10px;

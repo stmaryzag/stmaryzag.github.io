@@ -6,7 +6,6 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminRoute } from './components/AdminRoute';
 import { AppLayout } from './components/layout/AppLayout';
 import { Login } from './pages/auth/Login';
-import { FirstLoginSetup } from './pages/auth/FirstLoginSetup';
 import { Home } from './pages/Home';
 import { Notifications } from './pages/Notifications';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
@@ -47,7 +46,6 @@ export default function App() {
           <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<ProtectedRoute />}>
-            <Route path="/setup" element={<FirstLoginSetup />} />
             <Route element={<AppLayout />}>
               <Route path="/" element={<Home />} />
               <Route path="/notifications" element={<Notifications />} />

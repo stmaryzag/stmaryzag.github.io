@@ -14,7 +14,7 @@
 //      legacy collection for the chosen group via backfillGroupOnCollection.
 //   5. Set any group as the active one (switchGroup from GroupContext) and
 //      visually highlight the currently active group card.
-//   6. Bootstrap the default chorus_groups (chorus_9 … chorus_14) via
+//   6. Bootstrap the default choruses (الخورس 11 / 12 / 13) via
 //      initDefaultChoruses() in one click.
 //   7. Manage which groups each admin/assistant/chorus_admin can manage —
 //      stored as `adminOfGroupIds: string[]` on the user doc.
@@ -155,12 +155,16 @@ export const ManageGroups = () => {
     };
   }, []);
 
-  // Merge helper: replace collection's slice and re-sort by name.
+  // Merge helper: replace collection's slice, dedupe by id (the
+  // chorus_groups copy wins — it is the richer definition and shares the
+  // same id as its mirror in `groups`), then re-sort.
   const mergeGroups = (
     keep: GroupWithCollection[],
     incoming: GroupWithCollection[],
   ): GroupWithCollection[] => {
-    const merged = [...keep, ...incoming];
+    let merged = [...keep, ...incoming];
+    const chorusIds = new Set(merged.filter(g => g.__collection === 'chorus_groups').map(g => g.id));
+    merged = merged.filter(g => g.__collection === 'chorus_groups' || !chorusIds.has(g.id));
     merged.sort((a, b) => {
       // chorus_groups first (by order), then legacy groups by name.
       if (a.__collection === 'chorus_groups' && b.__collection !== 'chorus_groups') return -1;
@@ -348,7 +352,7 @@ export const ManageGroups = () => {
         await updateDoc(doc(db, targetCollection, useId), payload);
         setSuccessMsg('تم تحديث بيانات المجموعة بنجاح ✅');
       } else if (useId) {
-        // Use the chosen id (chorus_15 etc.) for chorus_groups so the id
+        // Use the chosen id (chorus_11 etc.) for chorus_groups so the id
         // matches the code — easier to debug. For legacy groups we fall
         // back to setDoc with an auto-id-ish name.
         await setDoc(doc(db, targetCollection, useId), {
@@ -364,6 +368,18 @@ export const ManageGroups = () => {
           createdAt: new Date().toISOString(),
         });
         setSuccessMsg('تم إنشاء المجموعة بنجاح ✅');
+      }
+
+      // Chorus mirror sync: a chorus_group is ALSO mirrored into the
+      // `groups` collection (same id) so foundation pages (switcher,
+      // ManageUsers, levels, activities…) resolve its name. Keep the
+      // mirror in sync on every save/create.
+      if (formType === 'chorus_group' && useId) {
+        try {
+          await setDoc(doc(db, 'groups', useId), { ...payload }, { merge: true });
+        } catch (err) {
+          console.warn('Chorus mirror sync (groups) failed:', err);
+        }
       }
 
       setTimeout(() => setSuccessMsg(''), 3500);
@@ -390,6 +406,11 @@ export const ManageGroups = () => {
     }
     try {
       await deleteDoc(doc(db, g.__collection, g.id));
+      // Cascade: removing a chorus_group also removes its mirror in `groups`
+      // (same id) so the switcher / foundation pages don't keep a stale copy.
+      if (g.__collection === 'chorus_groups') {
+        try { await deleteDoc(doc(db, 'groups', g.id)); } catch { /* missing or locked */ }
+      }
       setSuccessMsg('تم حذف المجموعة بنجاح');
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
@@ -411,7 +432,7 @@ export const ManageGroups = () => {
   const handleBootstrapDefaults = async () => {
     if (
       !window.confirm(
-        'سيتم إنشاء الخوارس الافتراضية (chorus_9 … chorus_14) إن لم تكن موجودة بالفعل. متابعة؟',
+        'سيتم إنشاء الخوارس الثلاثة (الحادي عشر، الثاني عشر، الثالث عشر) وتنظيف الخوارس الافتراضية القديمة غير المستخدمة. متابعة؟',
       )
     ) {
       return;
@@ -560,7 +581,7 @@ export const ManageGroups = () => {
               onClick={handleBootstrapDefaults}
               disabled={bootstrapping}
               className="btn-glow btn-gold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              title="تهيئة الخوارس الافتراضية (chorus_9 … chorus_14)"
+              title="تهيئة الخوارس الافتراضية (الحادي عشر / الثاني عشر / الثالث عشر)"
             >
               {bootstrapping ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

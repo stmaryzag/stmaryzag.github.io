@@ -692,7 +692,7 @@ export const ManageSubscriptions = () => {
                           <p className="text-[10px] text-slate-400">بواسطة: {sub?.recordedByName || 'المسؤول'}</p>
                         </div>
                       ) : (
-                        <span className="text-slate-300">-</span>
+                        <span className="text-slate-400">-</span>
                       )}
                     </td>
 

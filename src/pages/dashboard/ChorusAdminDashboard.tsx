@@ -800,7 +800,6 @@ export const ChorusAdminDashboard: React.FC<{ forcedGroupId?: string }> = ({ for
         grade: newDeaconData.grade.trim(),
         groupId: selectedChorusId,
         createdAt: new Date().toISOString(),
-        isFirstLogin: true,
         totalXP: 0,
         currentLevel: 1,
         currentStreak: 0,

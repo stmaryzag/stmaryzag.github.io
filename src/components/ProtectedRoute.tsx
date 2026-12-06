@@ -13,11 +13,10 @@
 //   4. Auto-assign groupId — if userData has no groupId, patch the user
 //      doc with `groupId: DEFAULT_GROUP_ID` (='main') then reloadUserData.
 //      Guarded by a `fixingGroup` ref to prevent double-runs in StrictMode.
-//   5. First-login gating — preserve existing /setup redirect logic.
 // ============================================================================
 
 import { useEffect, useRef, useState } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Navigate, Outlet } from 'react-router-dom';
 import { doc, updateDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
@@ -28,7 +27,6 @@ const AUTH_TIMEOUT_SECONDS = 8;
 
 export const ProtectedRoute = () => {
   const { currentUser, userData, loading, reloadUserData } = useAuth();
-  const location = useLocation();
   const [elapsed, setElapsed] = useState(0);
   const fixingGroupRef = useRef(false);
 
@@ -131,17 +129,6 @@ export const ProtectedRoute = () => {
   // 3) Not authenticated at all — bounce to login.
   if (!currentUser) {
     return <Navigate to="/login" replace />;
-  }
-
-  // 4) First-login setup flow gating.
-  const isFirstLogin = userData && userData.role !== 'admin' && userData.isFirstLogin === true;
-
-  if (isFirstLogin && location.pathname !== '/setup') {
-    return <Navigate to="/setup" replace />;
-  }
-
-  if (!isFirstLogin && location.pathname === '/setup') {
-    return <Navigate to="/" replace />;
   }
 
   return <Outlet />;
