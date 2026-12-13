@@ -1,4 +1,0 @@
-[toolchain]
-# Rust stable pinned by major/minor at CI level; targets per RUST_REBUILD_PLAN §1.4.
-channel = "stable"
-targets = ["wasm32-unknown-unknown"]

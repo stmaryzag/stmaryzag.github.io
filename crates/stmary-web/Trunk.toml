@@ -1,8 +1,0 @@
-[build]
-dist = "dist"
-
-# Asset copies are declared in index.html via `<link data-trunk
-# rel="copy-file" .../>` tags (the 0.22 mechanism — Trunk.toml has no
-# [[copy]] section): firebase-shim.js, demo-shim.js, demo-data.js,
-# firebase-config.json, sw.js and favicon.svg land in the dist ROOT
-# (plan §1.1 + §3.3); the stylesheets are hashed via rel="css" links.

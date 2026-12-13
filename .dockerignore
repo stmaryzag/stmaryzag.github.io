@@ -1,7 +1,0 @@
-# Keep the Docker build context tiny (plan §15: no target/, no .env secrets).
-target/
-dist/
-.git/
-.env
-docs/screenshots/
-node_modules/
