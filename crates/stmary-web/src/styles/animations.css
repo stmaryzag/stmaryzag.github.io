@@ -1,0 +1,87 @@
+/* ==========================================================================
+   animations.css — every keyframe + motion effect (plan §8.1/§8.3):
+   aurora drift (30s), reveal stagger (30ms/item), ripple, shimmer, toast
+   in/out, modal, sheet, confetti fall, flame pulse, medal shine sweep,
+   count-up hooks, rank-up ceremony sequence + reduced-motion overrides.
+   (Keyframes previously inlined in base.css B1 moved here — single source.)
+   ========================================================================== */
+
+/* ---- B1 moves: pop / sheet / ripple / toast / modal / shimmer ---- */
+@keyframes pop { 50% { transform: scale(1.3); } }
+.pop { animation: pop 0.3s ease; }
+
+@keyframes sheet-up { from { transform: translateY(100%); } }
+
+@keyframes ripple { to { transform: scale(2.4); opacity: 0; } }
+
+@keyframes toast-in { from { transform: translateX(-20px); opacity: 0; } }
+@keyframes toast-bar { from { inline-size: 100%; } to { inline-size: 0%; } }
+
+@keyframes modal-in { from { transform: scale(0.96); opacity: 0; } }
+
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* ---- background FX (§8.1) ---- */
+@keyframes aurora-drift {
+  0% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(8vw, 6vh) scale(1.15); }
+  100% { transform: translate(-6vw, -4vh) scale(1.05); }
+}
+
+/* ---- staggered reveal: 30ms/item (first 10) — set --i on children ---- */
+.reveal { animation: reveal-in 0.4s ease backwards; }
+.reveal > * { animation: reveal-in 0.4s ease backwards; animation-delay: calc(min(var(--i, 0), 10) * 30ms); }
+@keyframes reveal-in { from { opacity: 0; transform: translateY(8px); } }
+
+/* ---- confetti fall (colors inline from the live fireConfetti palette) ---- */
+@keyframes confetti-fall {
+  0% { transform: translateY(-2vh) rotate(0deg); opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(108vh) rotate(660deg); opacity: 0; }
+}
+
+/* ---- flame pulse (StreakFlame) ---- */
+@keyframes flame-pulse {
+  0%, 100% { transform: scale(var(--flame-scale, 1)) rotate(-2deg); }
+  50% { transform: scale(calc(var(--flame-scale, 1) * 1.08)) rotate(2deg); }
+}
+
+/* ---- medal shine sweep ---- */
+@keyframes medal-shine {
+  0%, 60% { transform: translateX(-120%) rotate(8deg); }
+  100% { transform: translateX(120%) rotate(8deg); }
+}
+
+/* ---- sparkline bar growth ---- */
+@keyframes spark-grow { from { transform: scaleY(0); } }
+
+/* ---- count-up hook: the numeric span pops subtly while ticking ---- */
+.count-up { font-variant-numeric: tabular-nums; }
+
+/* ---- rank-up ceremony sequence (§9.2 a — 2.5s) ---- */
+@keyframes rank-reveal {
+  from { opacity: 0; transform: scale(0.6); filter: blur(6px); }
+  60% { filter: blur(0); }
+}
+@keyframes halo-fly {
+  0% { transform: translate(0, 0) scale(0.4); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translate(calc(var(--dx, 40px) * -1), -140px) scale(1); opacity: 0; }
+}
+/* golden rays behind the shield */
+.rankup-overlay::before {
+  content: "";
+  position: absolute; inset-block-start: 42%; inset-inline-start: 50%;
+  inline-size: 5px; block-size: 5px; border-radius: 50%;
+  box-shadow: 0 0 120px 60px rgba(245, 194, 66, 0.28);
+  animation: modal-in 0.8s ease;
+}
+
+/* ---- reduced-motion overrides (§8.1 off switch) ---- */
+@media (prefers-reduced-motion: reduce) {
+  .aurora { animation: none; }
+  .confetti-piece, .medal-shine, .flame-core, .halo-dot { animation: none !important; }
+  .reveal, .reveal > * { animation: none !important; }
+  /* count-up snaps instantly — handled in Rust via prefers_reduced_motion() */
+  .ring-fill, .bar-fill, .xp-fill { transition: none !important; }
+}

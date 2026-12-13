@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#4338ca" />
+    <title>بدون اتصال — تطبيق الشمامسة</title>
+    <!-- Self-contained offline fallback (plan §3.3): no external fonts or
+         assets — everything needed renders from this single file. -->
+    <style>
+      html { background: #0b1026; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(160deg, #0b1026 0%, #141031 50%, #1a1035 100%);
+        color: #eef0ff;
+        font-family: "Tajawal", "Cairo", "Noto Sans Arabic", system-ui, sans-serif;
+        text-align: center;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .card {
+        max-width: 420px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 18px;
+        padding: 36px 28px;
+        backdrop-filter: blur(14px);
+      }
+      .mark { width: 64px; height: 64px; margin: 0 auto 14px; display: block; }
+      h1 { font-size: 22px; margin: 0 0 10px; }
+      p { font-size: 15px; line-height: 1.9; color: #a9b1d6; margin: 0 0 22px; }
+      button {
+        font: inherit;
+        font-size: 16px;
+        color: #0b1026;
+        background: linear-gradient(90deg, #f5c242, #e0a92a);
+        border: 0;
+        border-radius: 12px;
+        padding: 12px 28px;
+        min-height: 44px;
+        cursor: pointer;
+      }
+      button:focus-visible { outline: 2px solid #f5c242; outline-offset: 2px; }
+      @media (prefers-reduced-motion: no-preference) {
+        .mark { animation: float 3s ease-in-out infinite; }
+        @keyframes float { 50% { transform: translateY(-6px); } }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <!-- Cross + dove mark (same shape as the PWA icons). -->
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="14" fill="#4338ca" />
+        <rect x="29" y="8" width="6" height="48" rx="3" fill="#f5c242" />
+        <rect x="16" y="18" width="32" height="6" rx="3" fill="#f5c242" />
+        <ellipse cx="32" cy="33" rx="8" ry="4.5" fill="#ffffff" />
+        <circle cx="39" cy="31" r="3.5" fill="#ffffff" />
+        <polygon points="39,31 42,32 39,33" fill="#f5c242" />
+        <polygon points="30,31 24,28 27,33" fill="#ffffff" />
+        <polygon points="38,32 30,21 27,22 33,33" fill="#ffffff" />
+      </svg>
+      <h1>لا يوجد اتصال بالإنترنت</h1>
+      <p>
+        يبدو أنك غير متصل بالشبكة حالياً. الصفحات التي زرتها سابقاً ما زالت محفوظة
+        ويمكنك استخدامها، وستعود كل الميزات فور عودة الاتصال.
+      </p>
+      <button type="button" onclick="location.reload()">إعادة المحاولة</button>
+    </main>
+  </body>
+</html>

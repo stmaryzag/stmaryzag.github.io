@@ -1,0 +1,113 @@
+{
+  "shots": [
+    {
+      "name": "g01-login",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 0,
+      "sec": 3.8
+    },
+    {
+      "name": "g02-deacon-hero",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 3.9
+    },
+    {
+      "name": "g03-parent",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 3.8
+    },
+    {
+      "name": "g04-assistant",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 3.8
+    },
+    {
+      "name": "g05-chorus-admin",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 3.8
+    },
+    {
+      "name": "g06-admin-dashboard",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 3.9
+    },
+    {
+      "name": "g07-notifications",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g08-profile",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g09-study",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g10-quiz-list",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g11-quiz-taker",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g12-admin-attendance",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g13-admin-users",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.4
+    },
+    {
+      "name": "g14-admin-groups",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.3
+    },
+    {
+      "name": "g15-hall-of-fame",
+      "ok": true,
+      "splash_stuck": false,
+      "os_noise": 1,
+      "sec": 6.3
+    }
+  ],
+  "ok_count": 15,
+  "console_errors_real": [],
+  "console_errors_real_count": 0,
+  "page_errors": []
+}

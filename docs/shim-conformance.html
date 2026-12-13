@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shim conformance harness (dev-only)</title>
+    <style>
+      body { font: 14px/1.6 ui-monospace, monospace; margin: 24px; color: #eef0ff; background: #0b1026; }
+      h1 { font-size: 18px; } li { margin: 2px 0; }
+      .ok { color: #34d399; } .bad { color: #f87171; }
+      #result { margin-block-start: 12px; font-weight: 700; font-size: 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>stmary shim-conformance (demo shim) — plan §3.1 / §11.6</h1>
+    <p>Sets <code>window.__HARNESS_RESULT = 'PASS' | 'FAIL: reasons'</code>.</p>
+    <ol id="log"></ol>
+    <p id="result">RUNNING…</p>
+    <script type="module">
+      // Boot the demo shim via the REAL firebase-shim.js entry: set the demo
+      // hash BEFORE importing so the shim picks the in-memory implementation.
+      location.hash = '#/demo';
+      const log = document.getElementById('log');
+      const resultEl = document.getElementById('result');
+      const failures = [];
+      const passes = [];
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const step = (name, ok, detail) => {
+        const li = document.createElement('li');
+        li.className = ok ? 'ok' : 'bad';
+        li.textContent = (ok ? 'PASS  ' : 'FAIL  ') + name + (detail ? ' — ' + detail : '');
+        log.appendChild(li);
+        (ok ? passes : failures).push(name + (detail ? ' (' + detail + ')' : ''));
+      };
+
+      try {
+        await import('../crates/stmary-web/assets/firebase-shim.js');
+        const fb = window.__FB;
+        step('window.__FB surface exists', !!fb);
+        const METHODS = ['init', 'signIn', 'signUpSecondary', 'signOut', 'onAuthChange',
+          'getIdToken', 'get', 'sub', 'subDoc', 'unsub', 'getDoc', 'setDoc', 'addDoc',
+          'delDoc', 'batch', 'updateFields'];
+        const missing = METHODS.filter((m) => typeof fb[m] !== 'function');
+        step('API surface (16 methods)', missing.length === 0, missing.join(','));
+        step('demo mode', fb.mode === 'demo', 'mode=' + fb.mode);
+        const inited = await fb.init();
+        step('init() resolves', inited === true);
+
+        // ---- error shape {code, message} ----
+        let errShapeOk = false, errCode = '';
+        try { await fb.signIn('mina', 'wrong-password'); }
+        catch (e) { errShapeOk = typeof e === 'object' && e !== null && typeof e.code === 'string' && typeof e.message === 'string' && e.code.indexOf('auth/') === 0; errCode = e.code; }
+        step('signIn error shape {code,message}', errShapeOk, errCode);
+
+        // ---- auth lifecycle ----
+        let authJson = 'never';
+        fb.onAuthChange((j) => { authJson = j; });
+        const cred = JSON.parse(await fb.signIn('mina', '123456'));
+        step('signIn returns JSON {uid,email}', cred.uid === 'u_mina' && !!cred.email);
+        step('onAuthChange fires JSON string', typeof authJson === 'string' && JSON.parse(authJson).uid === 'u_mina');
+        const tok = await fb.getIdToken();
+        step('getIdToken string', typeof tok === 'string' && tok.length > 0);
+        await fb.signOut();
+        step('onAuthChange null after signOut', JSON.parse(authJson) === null);
+
+        // ---- opts handling: wheres + orderBy + limit ----
+        const q = JSON.stringify({
+          wheres: [['deaconId', '==', 'u_mina'], ['points', '>', 50]],
+          orderBy: ['date', 'desc'], limit: 3,
+        });
+        const docs = JSON.parse(await fb.get('points_log', q)).docs;
+        step('wheres(==,>) + orderBy desc + limit', docs.length === 3 && docs.every((d) => d.data.points > 50) && docs.every((d) => d.id.indexOf('u_mina') !== -1));
+        const inDocs = JSON.parse(await fb.get('users', JSON.stringify({ wheres: [['id', 'in', ['u_mina', 'u_beshoy']]] }))).docs;
+        step("where op 'in'", inDocs.length === 2);
+        const acDocs = JSON.parse(await fb.get('groups', JSON.stringify({ wheres: [['adminIds', 'array-contains', 'u_chorus']] }))).docs;
+        step("where op 'array-contains'", acDocs.length === 2);
+        const asc = JSON.parse(await fb.get('users', JSON.stringify({ orderBy: ['username', 'asc'], limit: 3 }))).docs;
+        step('orderBy asc + limit', asc.length === 3);
+
+        // ---- sub / unsub lifecycle ----
+        let events = 0;
+        const id = fb.sub('notifications_inbox', JSON.stringify({ wheres: [['userId', '==', 'u_mina']] }), (j) => {
+          if (typeof j !== 'string') failures.push('sub cb payload must be a JSON string');
+          events++;
+        });
+        await sleep(30);
+        step('sub delivers initial snapshot', events === 1);
+        await fb.setDoc('notifications_inbox/harness1', JSON.stringify({ userId: 'u_mina', title: 't', read: false }), false);
+        await sleep(30);
+        step('sub fires on write', events === 2);
+        fb.unsub(id);
+        await fb.setDoc('notifications_inbox/harness2', JSON.stringify({ userId: 'u_mina', title: 't2', read: false }), false);
+        await sleep(30);
+        step('unsub stops events', events === 2);
+        await fb.delDoc('notifications_inbox/harness1');
+        await fb.delDoc('notifications_inbox/harness2');
+
+        // ---- subDoc ----
+        let docJson = '';
+        const did = fb.subDoc('users/u_mina', (j) => { docJson = j; });
+        await sleep(30);
+        const docSnap = JSON.parse(docJson);
+        step('subDoc initial payload {id,data}', docSnap.id === 'u_mina' && !!docSnap.data);
+        await fb.setDoc('users/u_mina', JSON.stringify({ harnessFlag: 1 }), true);
+        await sleep(30);
+        step('subDoc fires on doc write', JSON.parse(docJson).data.harnessFlag === 1);
+        fb.unsub(did);
+
+        // ---- writes: addDoc / batch / updateFields __DELETE__ / delDoc ----
+        const added = JSON.parse(await fb.addDoc('points_log', JSON.stringify({ deaconId: 'u_mina', points: 5, reason: 'harness' })));
+        step('addDoc returns {id}', !!added.id);
+        await fb.batch(JSON.stringify([
+          { type: 'set', path: 'users/harnessTmp', data: { username: 'tmp', teamId: 'team_1' }, merge: false },
+          { type: 'del', path: 'points_log/' + added.id },
+        ]));
+        const tmp = JSON.parse(await fb.getDoc('users/harnessTmp'));
+        step('batch set+del', tmp.data.username === 'tmp' && JSON.parse(await fb.getDoc('points_log/' + added.id)).data === null);
+        await fb.updateFields('users/harnessTmp', JSON.stringify({ teamId: '__DELETE__', fullName: 'مؤقت' }));
+        const tmp2 = JSON.parse(await fb.getDoc('users/harnessTmp'));
+        step('updateFields __DELETE__ sentinel', tmp2.data.teamId === undefined && tmp2.data.fullName === 'مؤقت');
+        await fb.delDoc('users/harnessTmp');
+        step('delDoc', JSON.parse(await fb.getDoc('users/harnessTmp')).data === null);
+
+        // ---- signUpSecondary ----
+        const sec = JSON.parse(await fb.signUpSecondary('harness-new@deacons-app.local', 'abc123'));
+        step('signUpSecondary returns {uid,email}', !!sec.uid && sec.email === 'harness-new@deacons-app.local');
+      } catch (e) {
+        failures.push('harness exception: ' + (e && e.message ? e.message : String(e)));
+      }
+
+      window.__HARNESS_RESULT = failures.length
+        ? 'FAIL: ' + failures.join(' | ')
+        : 'PASS';
+      resultEl.textContent = window.__HARNESS_RESULT;
+      resultEl.className = failures.length ? 'bad' : 'ok';
+      console.log('__HARNESS_RESULT =', window.__HARNESS_RESULT, passes.length + ' steps passed');
+    </script>
+  </body>
+</html>
