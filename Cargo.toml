@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.dev]
+debug = 0 # wasm link crashed under memory pressure with full debuginfo (sandbox)
+
+[profile.release]
+# Small wasm payload for stmary-web (stage B+); host server unaffected.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort" # wasm: no unwind tables; tests run in dev profile

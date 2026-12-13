@@ -1,0 +1,140 @@
+/* ==========================================================================
+   base.css — reset, RTL + logical properties, focus-visible gold ring,
+   scrollbar, selection, typography; print section (plan §8.3).
+   Component/shell/kit styles live in components.css (B2); keyframes and
+   FX motion in animations.css; layout helpers in utilities.css.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  background: var(--bg-1);
+  color-scheme: dark;
+}
+
+html[dir="rtl"] body {
+  direction: rtl;
+  text-align: start;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--fs-16);
+  line-height: 1.7;
+  background: var(--bg-gradient);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* ---- typography ---- */
+h1, h2, h3, h4 {
+  font-family: var(--font-heading);
+  font-weight: 800;
+  line-height: 1.35;
+}
+h1 { font-size: var(--fs-32); }
+h2 { font-size: var(--fs-24); }
+h3 { font-size: var(--fs-20); }
+p  { font-weight: 400; }
+
+a {
+  color: var(--accent-2);
+  text-decoration: none;
+}
+a:hover { text-decoration: underline; }
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+img { max-width: 100%; }
+
+/* LTR tokens (emails, usernames, phones, dates) — bidi isolate */
+[dir="ltr"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* ---- focus-visible: gold ring 2px (signature) ---- */
+:focus-visible {
+  outline: var(--ring-gold);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ---- scrollbar: violet gradient ---- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-2) transparent;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(var(--accent), var(--accent-2));
+  border-radius: var(--r-full);
+}
+
+/* ---- selection: gold ---- */
+::selection {
+  background: rgba(245, 194, 66, 0.35);
+  color: var(--text);
+}
+
+/* ---- print (reports; E2 full block) ----
+   White paper, dark-on-light text, chrome (.no-print + the shell) hidden,
+   .print-only running header visible. */
+@media print {
+  html, body { background: #fff !important; color: #111 !important; }
+  body { overflow: visible; }
+  /* glass surfaces become flat paper */
+  .dd-card, .card, .adm-card, .dd-page, .page, .shell-content > * {
+    background: #fff !important;
+    color: #111 !important;
+    border: 1px solid #d4d4d8 !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+  .app-root, .router-root { background: #fff !important; }
+  .bg-fx { display: none !important; }
+  /* chrome that never prints */
+  .no-print, .toast-host, .bottom-nav, .shell-sidebar,
+  .shell-topbar, .shell-mobile-header, .action-sheet, .push-banner,
+  .sty-fab, .banner-close, .confetti-layer, .welcome-overlay { display: none !important; }
+  a { color: #1d4ed8; text-decoration: underline; }
+  /* running header — only on paper (display handled by utilities.css) */
+  .print-only {
+    border-block-end: 2px solid #111; padding-block-end: 4px; margin-block-end: 12px;
+    font-size: 12px; color: #111;
+  }
+  .print-only .print-app { font-weight: 800; }
+  .print-only .print-date { direction: ltr; }
+  /* keep tables unsplit where possible */
+  table { border-collapse: collapse; }
+  tr, .dd-card, .req-card { break-inside: avoid; }
+  .reveal { animation: none !important; opacity: 1 !important; transform: none !important; }
+}
+
+/* the print running header is hidden on screen (utilities.css owns that
+   rule); base.css carries only the paper-typography bits above. */
+
+/* ---- screen-reader only (kit internals) ---- */
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.hidden { display: none !important; }

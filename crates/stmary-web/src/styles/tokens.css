@@ -1,0 +1,134 @@
+/* ==========================================================================
+   tokens.css — "Cosmic Glass" design tokens (plan §8.1). Zero frameworks.
+   B1 scope: the full token set; component classes land with B2
+   components.css (base.css carries minimal structural styles until then).
+   ========================================================================== */
+
+:root {
+  /* ---- background ---- */
+  --bg-1: #0b1026;
+  --bg-2: #141031;
+  --bg-3: #1a1035;
+  --bg-gradient: linear-gradient(160deg, #0b1026 0%, #141031 50%, #1a1035 100%);
+
+  /* ---- glass surfaces ---- */
+  --glass: rgba(255, 255, 255, 0.05);
+  --glass-strong: rgba(255, 255, 255, 0.08);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-blur: 14px;
+
+  /* ---- text ---- */
+  --text: #eef0ff;
+  --text-muted: #a9b1d6;
+  --text-dim: #6b7394;
+
+  /* ---- accents ---- */
+  --accent: #6366f1;
+  --accent-2: #8b5cf6;
+  --gradient-accent: linear-gradient(135deg, #6366f1, #8b5cf6);
+  --success: #34d399;
+  --gold: #f5c242;
+  --danger: #f87171;
+  --rose: #fb7185;
+  --amber: #fbbf24;
+  --sky: #38bdf8;
+  /* per-khorus accent (chips, gradients, glows) — driven by group.color */
+  --khorus: #8b5cf6;
+
+  /* ---- gradients (signature) ---- */
+  --gradient-gold: linear-gradient(135deg, #f5c242, #eab308);
+  --gradient-rose: linear-gradient(135deg, #fb7185, #e11d48);
+  --gradient-purple: linear-gradient(135deg, #8b5cf6, #6366f1);
+
+  /* ---- type scale (12/14/16/20/24/32/40) ---- */
+  --fs-12: 12px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-32: 32px;
+  --fs-40: 40px;
+
+  /* ---- font stacks ---- */
+  --font-body: "Tajawal", "Cairo", "Noto Sans Arabic", system-ui, sans-serif;
+  --font-heading: "Cairo", "Tajawal", "Noto Sans Arabic", system-ui, sans-serif;
+
+  /* ---- spacing ---- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+
+  /* ---- radii ---- */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 24px;
+  --r-full: 999px;
+
+  /* ---- shadows ---- */
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 4px 14px rgba(139, 92, 246, 0.35);
+  --shadow-gold: 0 4px 14px rgba(245, 194, 66, 0.35);
+
+  /* ---- z-scale ---- */
+  --z-header: 30;
+  --z-sidebar: 40;
+  --z-bottom-nav: 40;
+  --z-sheet: 50;
+  --z-modal: 60;
+  --z-confetti: 65; /* celebration layer — always BELOW the toast layer */
+  --z-toast: 70;
+
+  /* ---- motion ---- */
+  --t-fast: 150ms ease;
+  --t-med: 300ms ease;
+
+  /* ---- focus ring (signature gold) ---- */
+  --ring-gold: 2px solid var(--gold);
+
+  /* ---- shell ---- */
+  --sidebar-w: 260px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* ---- seasonal Coptic theming (§8.1; body class from ui::season) ----
+     Defaults = ordinary time; the body.season-* rules below re-tint the
+     accent chips + aurora blobs (tasteful washes, never body text). */
+  --season-accent: #f5c242;
+  --aurora-tint: #4338ca;
+  --aurora-tint-2: #7c3aed;
+}
+
+/* feast/fast windows — the detector (core::timeutil::coptic_season) tags
+   <body> at app mount; each season shifts the two aurora hues + the
+   seasonal accent (header chip / hero chip) a step toward its color. */
+body.season-nativity {
+  --season-accent: #f5c242;            /* عيد الميلاد — gold */
+  --aurora-tint: #5b3a09;
+  --aurora-tint-2: #8a5a12;
+}
+body.season-nativity-fast {
+  --season-accent: #a78bfa;            /* صوم الميلاد — violet */
+  --aurora-tint: #3d2f6e;
+  --aurora-tint-2: #5b3fa8;
+}
+body.season-annunciation {
+  --season-accent: #60a5fa;            /* عيد البشارة — sky */
+  --aurora-tint: #1e3a8a;
+  --aurora-tint-2: #2563eb;
+}
+body.season-great-fast {
+  --season-accent: #9ca3af;            /* الصوم الكبير — muted slate */
+  --aurora-tint: #374151;
+  --aurora-tint-2: #4b5563;
+}
+body.season-resurrection {
+  --season-accent: #fbbf24;            /* القيامة — bright gold */
+  --aurora-tint: #7c2d12;
+  --aurora-tint-2: #b45309;
+}
